@@ -12,3 +12,7 @@ android/**/build/
 *.rar
 *.zip
 *.7z
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/

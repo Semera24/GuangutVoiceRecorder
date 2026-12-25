@@ -1,263 +1,536 @@
 package com.werajeale.capture;
 
 import android.Manifest;
+import android.animation.ObjectAnimator;
+import android.animation.PropertyValuesHolder;
+import android.animation.ValueAnimator;
 import android.app.Activity;
-import android.content.ContentResolver;
-import android.content.ContentValues;
-import android.content.Context;
+import android.content.ContentUris;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
-import android.media.AudioAttributes;
-import android.media.AudioFormat;
-import android.media.AudioPlaybackCaptureConfiguration;
-import android.media.AudioRecord;
-import android.media.projection.MediaProjection;
+import android.content.res.ColorStateList;
+import android.database.Cursor;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.ClipDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
+import android.media.MediaPlayer;
 import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.provider.MediaStore;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
-import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
 
-import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.IOException;
-import java.io.OutputStream;
-import java.io.RandomAccessFile;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 
-public final class MainActivity extends Activity {
+public final class MainActivity extends Activity implements CaptureService.Listener {
     private static final int REQUEST_CAPTURE = 501;
-    private static final int REQUEST_MIC = 502;
-    private static final int SAMPLE_RATE = 48000;
-    private static final int CHANNEL_MASK = AudioFormat.CHANNEL_IN_MONO;
-    private static final int ENCODING = AudioFormat.ENCODING_PCM_16BIT;
+    private static final int REQUEST_PERMS = 502;
+
+    // colours (same family as the computer recorder)
+    private static final int BG = Color.rgb(246, 244, 239);
+    private static final int CARD = Color.WHITE;
+    private static final int INK = Color.rgb(28, 28, 26);
+    private static final int MUTED = Color.rgb(110, 108, 100);
+    private static final int LINE = Color.rgb(228, 224, 214);
+    private static final int GREEN = Color.rgb(11, 110, 79);
+    private static final int GREEN_SOFT = Color.rgb(222, 240, 232);
+    private static final int RED = Color.rgb(205, 52, 52);
+    private static final int RED_SOFT = Color.rgb(252, 228, 228);
+    private static final int AMBER_SOFT = Color.rgb(253, 243, 218);
 
     private final List<AppChoice> choices = new ArrayList<>();
+    private int mode = CaptureService.MODE_APP;
+    private final TextView[] modeTabs = new TextView[3];
+    private LinearLayout appRow;
     private Spinner appPicker;
-    private Button startButton;
-    private TextView status;
-    private volatile boolean recording;
-    private Thread worker;
-    private MediaProjection projection;
-    private AudioRecord audioRecord;
-    private File outputFile;
+    private CheckBox autoStop;
+    private FrameLayout recButton;
+    private View recDot;
+    private TextView recLabel, timer, status, playing;
+    private ProgressBar meter;
+    private LinearLayout recentCard, recentList;
+    private ObjectAnimator pulse;
+    private MediaPlayer player;
+    private SharedPreferences prefs;
 
-    @Override public void onCreate(Bundle savedInstanceState) {
-        super.onCreate(savedInstanceState);
+    @Override public void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        getWindow().setStatusBarColor(BG);
+        getWindow().setNavigationBarColor(BG);
+        prefs = getSharedPreferences("ui", MODE_PRIVATE);
+        mode = prefs.getInt("mode", CaptureService.MODE_APP);
         buildUi();
         loadApps();
+        selectMode(mode);
     }
+
+    @Override protected void onResume() {
+        super.onResume();
+        CaptureService.listener = this;
+        refreshState();
+        CaptureService.Result r = CaptureService.lastResult;
+        if (!CaptureService.running && r != null) showResult(r);
+        if (!CaptureService.lastPlaying.isEmpty()) playing.setText("Playing on the phone: " + CaptureService.lastPlaying);
+        loadRecent();
+    }
+
+    @Override protected void onPause() {
+        CaptureService.listener = null;
+        super.onPause();
+    }
+
+    @Override protected void onDestroy() {
+        if (player != null) player.release();
+        super.onDestroy();
+    }
+
+    // ---------------- small view helpers ----------------
+
+    private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+
+    private GradientDrawable round(int color, float radiusDp, int strokeColor) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(radiusDp));
+        if (strokeColor != 0) g.setStroke(dp(1), strokeColor);
+        return g;
+    }
+
+    private TextView text(String s, float sp, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(sp);
+        t.setTextColor(color);
+        if (bold) t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        t.setLineSpacing(0, 1.15f);
+        return t;
+    }
+
+    private LinearLayout card(ViewGroup parent) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setBackground(round(CARD, 18, LINE));
+        c.setPadding(dp(18), dp(16), dp(18), dp(16));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(14);
+        parent.addView(c, lp);
+        return c;
+    }
+
+    private TextView pillButton(String label, boolean primary) {
+        TextView b = text(label, 14, primary ? Color.WHITE : GREEN, true);
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(dp(14), dp(8), dp(14), dp(8));
+        b.setBackground(round(primary ? GREEN : GREEN_SOFT, 20, 0));
+        b.setClickable(true);
+        b.setFocusable(true);
+        return b;
+    }
+
+    // ---------------- layout ----------------
 
     private void buildUi() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(32, 28, 32, 28);
+        root.setPadding(dp(18), dp(22), dp(18), dp(28));
 
-        TextView title = new TextView(this);
-        title.setText("Weraje Ale\nAndroid capture test");
-        title.setTextSize(25);
-        title.setGravity(Gravity.CENTER_HORIZONTAL);
-        root.addView(title, new LinearLayout.LayoutParams(-1, -2));
+        // header
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView brand = text("Weraje Ale", 24, INK, true);
+        head.addView(brand);
+        TextView sub = text("  Voice capture", 16, MUTED, false);
+        head.addView(sub);
+        root.addView(head);
+        TextView am = text("የClaude ድምፅ መቅረጫ", 14, MUTED, false);
+        am.setPadding(0, dp(2), 0, 0);
+        root.addView(am);
 
-        TextView help = new TextView(this);
-        help.setText("1. Choose Claude\n2. Tap Start capture and allow permission\n3. Switch to Claude and make it speak\n4. Return here and tap Stop capture\n\nSaved recordings appear in My Files → Internal storage → Music → Weraje Ale.");
-        help.setTextSize(16);
-        help.setPadding(0, 28, 0, 20);
-        root.addView(help, new LinearLayout.LayoutParams(-1, -2));
+        // source card
+        LinearLayout src = card(root);
+        src.addView(text("Record from", 13, MUTED, true));
+        LinearLayout tabs = new LinearLayout(this);
+        tabs.setOrientation(LinearLayout.HORIZONTAL);
+        tabs.setBackground(round(BG, 14, 0));
+        tabs.setPadding(dp(4), dp(4), dp(4), dp(4));
+        String[] names = {"Claude app", "All sound", "Microphone"};
+        for (int i = 0; i < 3; i++) {
+            final int m = i;
+            TextView t = text(names[i], 14, INK, true);
+            t.setGravity(Gravity.CENTER);
+            t.setPadding(0, dp(10), 0, dp(10));
+            t.setOnClickListener(v -> { if (!CaptureService.running) selectMode(m); });
+            modeTabs[i] = t;
+            tabs.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-1, -2);
+        tlp.topMargin = dp(8);
+        src.addView(tabs, tlp);
 
+        appRow = new LinearLayout(this);
+        appRow.setOrientation(LinearLayout.HORIZONTAL);
+        appRow.setGravity(Gravity.CENTER_VERTICAL);
+        appRow.setPadding(0, dp(10), 0, 0);
+        appRow.addView(text("App", 14, MUTED, false));
         appPicker = new Spinner(this);
-        root.addView(appPicker, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(0, -2, 1);
+        sp.leftMargin = dp(10);
+        appRow.addView(appPicker, sp);
+        src.addView(appRow);
 
-        startButton = new Button(this);
-        startButton.setText("Start capture");
-        startButton.setOnClickListener(v -> startOrStop());
-        root.addView(startButton, new LinearLayout.LayoutParams(-1, -2));
+        autoStop = new CheckBox(this);
+        autoStop.setText("Stop by itself 6 s after the last word");
+        autoStop.setTextColor(INK);
+        autoStop.setButtonTintList(ColorStateList.valueOf(GREEN));
+        autoStop.setChecked(prefs.getBoolean("autoStop", true));
+        autoStop.setOnCheckedChangeListener((b, on) -> prefs.edit().putBoolean("autoStop", on).apply());
+        src.addView(autoStop);
 
-        status = new TextView(this);
-        status.setTextSize(15);
-        status.setPadding(0, 24, 0, 0);
-        root.addView(status, new LinearLayout.LayoutParams(-1, -2));
-        setContentView(root);
+        // record card
+        LinearLayout rec = card(root);
+        rec.setGravity(Gravity.CENTER_HORIZONTAL);
+        rec.setPadding(dp(18), dp(24), dp(18), dp(20));
+
+        recButton = new FrameLayout(this);
+        GradientDrawable ring = new GradientDrawable();
+        ring.setShape(GradientDrawable.OVAL);
+        ring.setColor(RED_SOFT);
+        recButton.setBackground(ring);
+        recButton.setClickable(true);
+        recButton.setFocusable(true);
+        recButton.setContentDescription("Start or stop recording");
+        recButton.setOnClickListener(v -> startOrStop());
+        recDot = new View(this);
+        recButton.addView(recDot, new FrameLayout.LayoutParams(dp(74), dp(74), Gravity.CENTER));
+        rec.addView(recButton, new LinearLayout.LayoutParams(dp(128), dp(128)));
+
+        recLabel = text("Start", 18, INK, true);
+        recLabel.setGravity(Gravity.CENTER);
+        recLabel.setPadding(0, dp(12), 0, 0);
+        rec.addView(recLabel);
+
+        timer = text("0:00", 34, INK, false);
+        timer.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+        timer.setGravity(Gravity.CENTER);
+        rec.addView(timer);
+
+        meter = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        meter.setMax(100);
+        GradientDrawable track = round(BG, 6, 0);
+        ClipDrawable fill = new ClipDrawable(round(GREEN, 6, 0), Gravity.START, ClipDrawable.HORIZONTAL);
+        LayerDrawable ld = new LayerDrawable(new android.graphics.drawable.Drawable[]{track, fill});
+        ld.setId(0, android.R.id.background);
+        ld.setId(1, android.R.id.progress);
+        meter.setProgressDrawable(ld);
+        LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(-1, dp(10));
+        mp.topMargin = dp(12);
+        rec.addView(meter, mp);
+
+        status = text("Ready.", 14, INK, false);
+        status.setGravity(Gravity.CENTER);
+        status.setPadding(dp(14), dp(10), dp(14), dp(10));
+        LinearLayout.LayoutParams stp = new LinearLayout.LayoutParams(-1, -2);
+        stp.topMargin = dp(14);
+        rec.addView(status, stp);
+
+        playing = text("", 12, MUTED, false);
+        playing.setGravity(Gravity.CENTER);
+        playing.setPadding(0, dp(8), 0, 0);
+        rec.addView(playing);
+
+        // steps card
+        LinearLayout steps = card(root);
+        steps.addView(text("How to use", 13, MUTED, true));
+        String[] lines = {
+                "In Claude, send the name list from the recorder's AI batch prompt. Don't let it read yet.",
+                "Tap the red button here and choose Start in the Android box.",
+                "Go to Claude and tap the speaker (read aloud) button under the reply.",
+                "Stop from the notification, or it stops by itself after the last name.",
+                "Share the file to the computer recorder: AI batch \u2192 open a file.",
+        };
+        for (int i = 0; i < lines.length; i++) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setPadding(0, dp(8), 0, 0);
+            TextView n = text(String.valueOf(i + 1), 13, GREEN, true);
+            n.setGravity(Gravity.CENTER);
+            n.setBackground(round(GREEN_SOFT, 12, 0));
+            row.addView(n, new LinearLayout.LayoutParams(dp(24), dp(24)));
+            TextView t = text(lines[i], 14, INK, false);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+            lp.leftMargin = dp(10);
+            row.addView(t, lp);
+            steps.addView(row);
+        }
+        TextView tip = text("Claude's live voice mode plays as call sound, which Android never lets other apps record. Use read aloud.", 12, MUTED, false);
+        tip.setPadding(0, dp(10), 0, 0);
+        steps.addView(tip);
+
+        // recent card
+        recentCard = card(root);
+        recentCard.addView(text("Recent recordings", 13, MUTED, true));
+        recentList = new LinearLayout(this);
+        recentList.setOrientation(LinearLayout.VERTICAL);
+        recentCard.addView(recentList);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(BG);
+        scroll.setClipToPadding(false);
+        scroll.addView(root);
+        // Android 15+ draws under the status and navigation bars: pad by their size.
+        scroll.setOnApplyWindowInsetsListener((v, insets) -> {
+            android.graphics.Insets bars = insets.getInsets(android.view.WindowInsets.Type.systemBars());
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            return insets;
+        });
+        setContentView(scroll);
+    }
+
+    private void selectMode(int m) {
+        mode = m;
+        prefs.edit().putInt("mode", m).apply();
+        for (int i = 0; i < 3; i++) {
+            boolean on = i == m;
+            modeTabs[i].setBackground(on ? round(CARD, 11, LINE) : null);
+            modeTabs[i].setTextColor(on ? GREEN : MUTED);
+        }
+        appRow.setVisibility(m == CaptureService.MODE_APP ? View.VISIBLE : View.GONE);
+        if (!CaptureService.running) {
+            status.setBackground(round(BG, 12, 0));
+            status.setTextColor(INK);
+            status.setText(m == CaptureService.MODE_MIC ? "Microphone: play Claude on the speaker, phone in a quiet room."
+                    : m == CaptureService.MODE_ALL ? "Records every app's sound. Turn off music and notifications first."
+                    : (choices.isEmpty() || !choices.get(0).isClaude()) ? "Claude was not found on this phone. Install it, or use All sound." : "Ready. Tap the red button to start.");
+        }
+    }
+
+    private void refreshState() {
+        if (recButton == null) return;
+        boolean on = CaptureService.running;
+        GradientDrawable dot = new GradientDrawable();
+        dot.setColor(RED);
+        if (on) dot.setCornerRadius(dp(14)); else dot.setShape(GradientDrawable.OVAL);
+        recDot.setBackground(dot);
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) recDot.getLayoutParams();
+        lp.width = lp.height = dp(on ? 52 : 74);
+        recDot.setLayoutParams(lp);
+        recLabel.setText(on ? "Stop" : "Start");
+        appPicker.setEnabled(!on);
+        autoStop.setEnabled(!on);
+        if (on && pulse == null) {
+            pulse = ObjectAnimator.ofPropertyValuesHolder(recDot, PropertyValuesHolder.ofFloat("scaleX", 1f, 1.18f), PropertyValuesHolder.ofFloat("scaleY", 1f, 1.18f));
+            pulse.setDuration(700);
+            pulse.setRepeatCount(ValueAnimator.INFINITE);
+            pulse.setRepeatMode(ValueAnimator.REVERSE);
+            pulse.start();
+        } else if (!on && pulse != null) {
+            pulse.cancel();
+            pulse = null;
+            recDot.setScaleX(1f);
+            recDot.setScaleY(1f);
+            meter.setProgress(0);
+        }
     }
 
     private void loadApps() {
         choices.clear();
         PackageManager pm = getPackageManager();
-        List<ApplicationInfo> apps = pm.getInstalledApplications(PackageManager.GET_META_DATA);
-        for (ApplicationInfo info : apps) {
+        for (ApplicationInfo info : pm.getInstalledApplications(0)) {
             if (info.packageName.equals(getPackageName()) || pm.getLaunchIntentForPackage(info.packageName) == null) continue;
             String label = String.valueOf(info.loadLabel(pm));
-            String hay = (label + " " + info.packageName).toLowerCase();
-            if (hay.contains("claude") || hay.contains("chrome") || hay.contains("browser") || hay.contains("gemini")) {
-                choices.add(new AppChoice(label + "\n" + info.packageName, info.packageName, info.uid));
+            String hay = (label + " " + info.packageName).toLowerCase(Locale.ROOT);
+            if (hay.contains("claude") || hay.contains("chrome") || hay.contains("gemini") || hay.contains("chatgpt") || hay.contains("openai")
+                    || hay.contains("browser") || hay.contains("youtube")) {
+                choices.add(new AppChoice(label, info.packageName, info.uid));
             }
         }
-        Collections.sort(choices, Comparator.comparing(a -> !a.label.toLowerCase().contains("claude")));
-        if (choices.isEmpty()) statusText("No Claude/browser app was found. Install Claude, then reopen this screen.");
+        choices.sort((a, b) -> Integer.compare(a.rank(), b.rank()));
         List<String> labels = new ArrayList<>();
-        for (AppChoice c : choices) labels.add(c.label);
-        if (labels.isEmpty()) labels.add("No compatible app found");
+        for (AppChoice c : choices) labels.add(c.packageName.equals("com.anthropic.claude") ? "Claude (Anthropic)" : c.label);
+        if (labels.isEmpty()) labels.add("Claude is not installed");
         appPicker.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, labels));
     }
 
+    // ---------------- start / stop ----------------
+
     private void startOrStop() {
-        if (recording) { stopCapture("Stopped by user."); return; }
-        if (choices.isEmpty()) { statusText("No selectable app found."); return; }
-        if (android.os.Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_MIC);
+        if (CaptureService.running) {
+            startService(new Intent(this, CaptureService.class).setAction(CaptureService.ACTION_STOP));
+            setStatus("Stopping...", BG, INK);
             return;
         }
-        MediaProjectionManager manager = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
-        startActivityForResult(manager.createScreenCaptureIntent(), REQUEST_CAPTURE);
+        if (mode == CaptureService.MODE_APP && choices.isEmpty()) { setStatus("No app to record. Pick All sound, or install Claude.", RED_SOFT, RED); return; }
+        List<String> need = new ArrayList<>();
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) need.add(Manifest.permission.RECORD_AUDIO);
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            need.add(Manifest.permission.POST_NOTIFICATIONS);
+        if (!need.isEmpty()) { requestPermissions(need.toArray(new String[0]), REQUEST_PERMS); return; }
+        if (mode == CaptureService.MODE_MIC) { launch(null, 0); return; }
+        MediaProjectionManager mpm = getSystemService(MediaProjectionManager.class);
+        startActivityForResult(mpm.createScreenCaptureIntent(), REQUEST_CAPTURE);
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
+        super.onRequestPermissionsResult(code, perms, results);
+        if (code != REQUEST_PERMS) return;
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            setStatus("Recording needs the microphone permission (Android uses it for app sound too). Settings \u2192 Apps \u2192 Weraje Ale Capture \u2192 Permissions.", RED_SOFT, RED);
+            return;
+        }
+        startOrStop();
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode != REQUEST_CAPTURE) return;
-        if (resultCode != RESULT_OK || data == null) { statusText("Audio capture permission was cancelled."); return; }
-        MediaProjectionManager manager = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
-        projection = manager.getMediaProjection(resultCode, data);
-        beginCapture();
+        if (resultCode != RESULT_OK || data == null) { setStatus("Cancelled. Tap the red button and choose Start in the Android box.", AMBER_SOFT, INK); return; }
+        launch(data, resultCode);
     }
 
-    private void beginCapture() {
-        AppChoice selected = choices.get(appPicker.getSelectedItemPosition());
+    private void launch(Intent data, int resultCode) {
+        Intent i = new Intent(this, CaptureService.class).setAction(CaptureService.ACTION_START)
+                .putExtra(CaptureService.EXTRA_MODE, mode)
+                .putExtra(CaptureService.EXTRA_AUTOSTOP, autoStop.isChecked() ? 6 : 0);
+        if (data != null) i.putExtra(CaptureService.EXTRA_DATA, data).putExtra(CaptureService.EXTRA_RESULT_CODE, resultCode);
+        if (mode == CaptureService.MODE_APP) {
+            AppChoice c = choices.get(Math.max(0, appPicker.getSelectedItemPosition()));
+            i.putExtra(CaptureService.EXTRA_UID, c.uid).putExtra(CaptureService.EXTRA_LABEL, c.label);
+        }
+        startForegroundService(i);
+        timer.setText("0:00");
+        setStatus(mode == CaptureService.MODE_MIC ? "Recording the microphone - play Claude on the speaker now."
+                : "Recording - go to Claude and tap read aloud now.", AMBER_SOFT, INK);
+        playing.setText("");
+        recButton.postDelayed(this::refreshState, 300);
+    }
+
+    private void setStatus(String s, int bg, int fg) {
+        status.setText(s);
+        status.setBackground(round(bg, 12, 0));
+        status.setTextColor(fg);
+    }
+
+    // ---------------- service callbacks ----------------
+
+    @Override public void onLevel(double seconds, int peakNow, boolean heard) {
+        double db = peakNow <= 0 ? -60 : 20 * Math.log10(peakNow / 32768.0);
+        meter.setProgress((int) Math.max(0, Math.min(100, (db + 60) * 100 / 60)));
+        int s = (int) seconds;
+        timer.setText(String.format(Locale.US, "%d:%02d", s / 60, s % 60));
+        if (heard) setStatus("Sound is coming through \u2713  Let Claude finish the list.", GREEN_SOFT, GREEN);
+        else if (seconds > 8) setStatus("No sound yet - is Claude reading aloud? Is the volume up?", AMBER_SOFT, INK);
+        refreshState();
+    }
+
+    @Override public void onUsages(String playingNow) {
+        playing.setText("Playing on the phone: " + playingNow);
+    }
+
+    @Override public void onDone(CaptureService.Result r) {
+        showResult(r);
+        refreshState();
+        loadRecent();
+    }
+
+    private void showResult(CaptureService.Result r) {
+        setStatus((r.ok ? "\u2713 " : "\u2717 ") + r.message, r.ok ? GREEN_SOFT : RED_SOFT, r.ok ? GREEN : RED);
+    }
+
+    // ---------------- recent recordings ----------------
+
+    private void loadRecent() {
+        recentList.removeAllViews();
+        String[] cols = {MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DISPLAY_NAME, MediaStore.Audio.Media.DURATION};
+        String sel = MediaStore.Audio.Media.RELATIVE_PATH + " LIKE ?";
+        int shown = 0;
+        try (Cursor c = getContentResolver().query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cols, sel, new String[]{"Music/Weraje Ale%"},
+                MediaStore.Audio.Media.DATE_ADDED + " DESC")) {
+            while (c != null && c.moveToNext() && shown < 8) {
+                Uri uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, c.getLong(0));
+                addRecent(uri, c.getString(1), c.getLong(2), shown > 0);
+                shown++;
+            }
+        } catch (Exception e) {
+            recentList.addView(text("Could not list recordings: " + e.getMessage(), 13, RED, false));
+            shown = 1;
+        }
+        recentCard.setVisibility(shown == 0 ? View.GONE : View.VISIBLE);
+    }
+
+    private void addRecent(Uri uri, String name, long ms, boolean divider) {
+        if (divider) {
+            View line = new View(this);
+            line.setBackgroundColor(LINE);
+            recentList.addView(line, new LinearLayout.LayoutParams(-1, dp(1)));
+        }
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(10), 0, dp(10));
+        LinearLayout info = new LinearLayout(this);
+        info.setOrientation(LinearLayout.VERTICAL);
+        TextView t = text(name.replace(".wav", ""), 14, INK, true);
+        t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        info.addView(t);
+        if (ms > 0) {
+            int s = (int) (ms / 1000);
+            info.addView(text(String.format(Locale.US, "%d:%02d", s / 60, s % 60), 12, MUTED, false));
+        }
+        row.addView(info, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView play = pillButton("\u25B6 Play", false);
+        play.setOnClickListener(v -> play(uri));
+        row.addView(play);
+        TextView share = pillButton("Share", true);
+        share.setOnClickListener(v -> share(uri));
+        LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-2, -2);
+        sl.leftMargin = dp(8);
+        row.addView(share, sl);
+        recentList.addView(row);
+    }
+
+    private void play(Uri uri) {
         try {
-            AudioPlaybackCaptureConfiguration config = new AudioPlaybackCaptureConfiguration.Builder(projection)
-                    .addMatchingUid(selected.uid)
-                    .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
-                    .build();
-            AudioFormat format = new AudioFormat.Builder().setEncoding(ENCODING).setSampleRate(SAMPLE_RATE).setChannelMask(CHANNEL_MASK).build();
-            int min = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL_MASK, ENCODING);
-            audioRecord = new AudioRecord.Builder().setAudioFormat(format).setBufferSizeInBytes(Math.max(min * 2, SAMPLE_RATE / 2))
-                    .setAudioPlaybackCaptureConfig(config).build();
-            if (audioRecord.getState() != AudioRecord.STATE_INITIALIZED) throw new IOException("AudioRecord could not initialize");
-            outputFile = new File(getExternalFilesDir(Environment.DIRECTORY_MUSIC), "claude-capture-" + System.currentTimeMillis() + ".wav");
-            recording = true;
-            startButton.setText("Stop capture");
-            statusText("Recording " + selected.label + ". Switch to Claude and make it speak.");
-            worker = new Thread(() -> recordLoop(outputFile), "weraje-audio-capture");
-            worker.start();
+            if (player != null) { player.release(); player = null; }
+            player = new MediaPlayer();
+            player.setDataSource(this, uri);
+            player.prepare();
+            player.start();
         } catch (Exception e) {
-            stopProjection();
-            statusText("Could not start capture: " + e.getMessage());
+            setStatus("Could not play: " + e.getMessage(), RED_SOFT, RED);
         }
     }
 
-    private void recordLoop(File file) {
-        long frames = 0;
-        int peak = 0;
-        try (FileOutputStream out = new FileOutputStream(file)) {
-            writeWavHeader(out, 0);
-            short[] buffer = new short[Math.max(1024, SAMPLE_RATE / 10)];
-            audioRecord.startRecording();
-            while (recording) {
-                int count = audioRecord.read(buffer, 0, buffer.length, AudioRecord.READ_BLOCKING);
-                if (count <= 0) continue;
-                ByteBuffer bytes = ByteBuffer.allocate(count * 2).order(ByteOrder.LITTLE_ENDIAN);
-                for (int i = 0; i < count; i++) { peak = Math.max(peak, Math.abs((int) buffer[i])); bytes.putShort(buffer[i]); }
-                out.write(bytes.array());
-                frames += count;
-                final long shown = frames;
-                final int shownPeak = peak;
-                runOnUiThread(() -> statusText("Recording... " + (shown / SAMPLE_RATE) + " seconds; peak " + shownPeak));
-            }
-            audioRecord.stop();
-            patchWav(file, frames);
-            if (peak == 0) {
-                file.delete();
-                runOnUiThread(() -> statusText("Claude audio was silent or blocked. No WAV was saved."));
-            } else {
-                String savedLocation = publishToMusic(file);
-                runOnUiThread(() -> statusText("✓ RECORDING SAVED\n\nOpen My Files → Internal storage → Music → Weraje Ale\n\n" + savedLocation));
-            }
-        } catch (Exception e) {
-            runOnUiThread(() -> statusText("Capture failed: " + e.getMessage()));
-        } finally {
-            recording = false;
-            runOnUiThread(() -> startButton.setText("Start capture"));
-            stopProjection();
-        }
+    private void share(Uri uri) {
+        Intent send = new Intent(Intent.ACTION_SEND).setType("audio/wav").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startActivity(Intent.createChooser(send, "Send the recording to your computer"));
     }
-
-    private String publishToMusic(File source) throws IOException {
-        ContentResolver resolver = getContentResolver();
-        ContentValues values = new ContentValues();
-        values.put(MediaStore.Audio.Media.DISPLAY_NAME, source.getName());
-        values.put(MediaStore.Audio.Media.MIME_TYPE, "audio/wav");
-        values.put(MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/Weraje Ale");
-        values.put(MediaStore.Audio.Media.IS_PENDING, 1);
-        Uri uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values);
-        if (uri == null) throw new IOException("Could not create Music folder file");
-        try {
-            try (FileInputStream in = new FileInputStream(source); OutputStream out = resolver.openOutputStream(uri)) {
-                if (out == null) throw new IOException("Could not open Music file");
-                byte[] buffer = new byte[8192];
-                int count;
-                while ((count = in.read(buffer)) != -1) out.write(buffer, 0, count);
-            }
-            ContentValues ready = new ContentValues();
-            ready.put(MediaStore.Audio.Media.IS_PENDING, 0);
-            resolver.update(uri, ready, null, null);
-            source.delete();
-            return "Music/Weraje Ale/" + source.getName();
-        } catch (Exception e) {
-            resolver.delete(uri, null, null);
-            throw e;
-        }
-    }
-
-    private void stopCapture(String message) {
-        recording = false;
-        statusText(message);
-        if (audioRecord != null) audioRecord.stop();
-    }
-
-    private void stopProjection() {
-        if (audioRecord != null) { audioRecord.release(); audioRecord = null; }
-        if (projection != null) { projection.stop(); projection = null; }
-    }
-
-    private void statusText(String message) { if (status != null) status.setText(message); }
-
-    private static void writeWavHeader(FileOutputStream out, long frames) throws IOException {
-        byte[] h = new byte[44];
-        ByteBuffer b = ByteBuffer.wrap(h).order(ByteOrder.LITTLE_ENDIAN);
-        b.put(new byte[]{'R','I','F','F'}).putInt((int) (36 + frames * 2)).put(new byte[]{'W','A','V','E'});
-        b.put(new byte[]{'f','m','t',' '}).putInt(16).putShort((short) 1).putShort((short) 1).putInt(SAMPLE_RATE).putInt(SAMPLE_RATE * 2).putShort((short) 2).putShort((short) 16);
-        b.put(new byte[]{'d','a','t','a'}).putInt((int) (frames * 2));
-        out.write(h);
-    }
-
-    private static void patchWav(File file, long frames) throws IOException {
-        try (RandomAccessFile raf = new RandomAccessFile(file, "rw")) {
-            raf.seek(4); writeIntLE(raf, (int) (36 + frames * 2));
-            raf.seek(40); writeIntLE(raf, (int) (frames * 2));
-        }
-    }
-
-    private static void writeIntLE(RandomAccessFile raf, int value) throws IOException {
-        raf.write(value & 255); raf.write((value >>> 8) & 255); raf.write((value >>> 16) & 255); raf.write((value >>> 24) & 255);
-    }
-
-    @Override protected void onDestroy() { if (recording) stopCapture("Screen closed."); super.onDestroy(); }
 
     private static final class AppChoice {
-        final String label, packageName; final int uid;
+        final String label, packageName;
+        final int uid;
         AppChoice(String label, String packageName, int uid) { this.label = label; this.packageName = packageName; this.uid = uid; }
+        boolean isClaude() { return (label + packageName).toLowerCase(Locale.ROOT).contains("claude"); }
+        /** The real Claude app first, then other Claude-named apps, then browsers and the rest. */
+        int rank() { return packageName.equals("com.anthropic.claude") ? 0 : isClaude() ? 1 : 2; }
     }
 }
