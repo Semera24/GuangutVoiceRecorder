@@ -61,7 +61,8 @@ public final class MainActivity extends Activity implements CaptureService.Liste
     private final TextView[] modeTabs = new TextView[3];
     private LinearLayout appRow;
     private Spinner appPicker;
-    private CheckBox autoStop;
+    private CheckBox autoStop, openApp, micBackup;
+    private boolean internalOk, micOk, micOn;
     private FrameLayout recButton;
     private View recDot;
     private TextView recLabel, timer, status, playing;
@@ -205,6 +206,24 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         autoStop.setOnCheckedChangeListener((b, on) -> prefs.edit().putBoolean("autoStop", on).apply());
         src.addView(autoStop);
 
+        openApp = new CheckBox(this);
+        openApp.setText("Open Claude right after recording starts");
+        openApp.setTextColor(INK);
+        openApp.setButtonTintList(ColorStateList.valueOf(GREEN));
+        openApp.setChecked(prefs.getBoolean("openApp", true));
+        openApp.setOnCheckedChangeListener((b, on) -> prefs.edit().putBoolean("openApp", on).apply());
+        src.addView(openApp);
+        micBackup = new CheckBox(this);
+        micBackup.setText("Also record the microphone as a backup (kept only if the direct sound is blocked)");
+        micBackup.setTextColor(INK);
+        micBackup.setButtonTintList(ColorStateList.valueOf(GREEN));
+        micBackup.setChecked(prefs.getBoolean("micBackup", true));
+        micBackup.setOnCheckedChangeListener((b, on) -> prefs.edit().putBoolean("micBackup", on).apply());
+        src.addView(micBackup);
+        TextView why = text("Best: Claude's read aloud (speaker icon under a reply) - recorded directly, volume doesn't matter. Voice mode on this phone plays on a direct path, so the microphone backup catches it.", 12, MUTED, false);
+        why.setPadding(dp(4), 0, 0, 0);
+        src.addView(why);
+
         // record card
         LinearLayout rec = card(root);
         rec.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -314,6 +333,8 @@ public final class MainActivity extends Activity implements CaptureService.Liste
             modeTabs[i].setTextColor(on ? GREEN : MUTED);
         }
         appRow.setVisibility(m == CaptureService.MODE_APP ? View.VISIBLE : View.GONE);
+        openApp.setVisibility(m == CaptureService.MODE_MIC ? View.GONE : View.VISIBLE);
+        micBackup.setVisibility(m == CaptureService.MODE_MIC ? View.GONE : View.VISIBLE);
         if (!CaptureService.running) {
             status.setBackground(round(BG, 12, 0));
             status.setTextColor(INK);
@@ -409,7 +430,9 @@ public final class MainActivity extends Activity implements CaptureService.Liste
     private void launch(Intent data, int resultCode) {
         Intent i = new Intent(this, CaptureService.class).setAction(CaptureService.ACTION_START)
                 .putExtra(CaptureService.EXTRA_MODE, mode)
-                .putExtra(CaptureService.EXTRA_AUTOSTOP, autoStop.isChecked() ? 6 : 0);
+                .putExtra(CaptureService.EXTRA_AUTOSTOP, autoStop.isChecked() ? 6 : 0)
+                .putExtra(CaptureService.EXTRA_BACKUP, micBackup.isChecked());
+        internalOk = micOk = micOn = false;
         if (data != null) i.putExtra(CaptureService.EXTRA_DATA, data).putExtra(CaptureService.EXTRA_RESULT_CODE, resultCode);
         if (mode == CaptureService.MODE_APP) {
             AppChoice c = choices.get(Math.max(0, appPicker.getSelectedItemPosition()));
@@ -421,6 +444,12 @@ public final class MainActivity extends Activity implements CaptureService.Liste
                 : "Recording - go to Claude and tap read aloud now.", AMBER_SOFT, INK);
         playing.setText("");
         recButton.postDelayed(this::refreshState, 300);
+        if (mode != CaptureService.MODE_MIC && openApp.isChecked()) {
+            String pkg = "com.anthropic.claude";
+            if (mode == CaptureService.MODE_APP && !choices.isEmpty()) pkg = choices.get(Math.max(0, appPicker.getSelectedItemPosition())).packageName;
+            Intent open = getPackageManager().getLaunchIntentForPackage(pkg);
+            if (open != null) recButton.postDelayed(() -> startActivity(open), 700);
+        }
     }
 
     private void setStatus(String s, int bg, int fg) {
@@ -436,9 +465,19 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         meter.setProgress((int) Math.max(0, Math.min(100, (db + 60) * 100 / 60)));
         int s = (int) seconds;
         timer.setText(String.format(Locale.US, "%d:%02d", s / 60, s % 60));
-        if (heard) setStatus("Sound is coming through \u2713  Let Claude finish the list.", GREEN_SOFT, GREEN);
-        else if (seconds > 8) setStatus("No sound yet - is Claude reading aloud? Is the volume up?", AMBER_SOFT, INK);
+        boolean mediaPlaying = CaptureService.lastPlaying.contains("media");
+        if (!internalOk && micOk) setStatus("Direct sound is blocked, but the microphone backup is catching Claude \u2713  Keep the volume at medium.", AMBER_SOFT, INK);
+        else if (heard) setStatus("Sound is coming through \u2713  Let Claude finish.", GREEN_SOFT, GREEN);
+        else if (seconds > 5 && mediaPlaying) setStatus("Claude is playing on a direct path this phone won't let apps record (voice mode does this)."
+                + (micOn ? " The microphone backup is on: turn the volume up to medium." : " Use read aloud, or turn on the microphone backup."), RED_SOFT, RED);
+        else if (seconds > 8) setStatus("No sound yet - start Claude's voice now.", AMBER_SOFT, INK);
         refreshState();
+    }
+
+    @Override public void onSources(boolean internalOk, boolean micOk, boolean micOn) {
+        this.internalOk = internalOk;
+        this.micOk = micOk;
+        this.micOn = micOn;
     }
 
     @Override public void onUsages(String playingNow) {

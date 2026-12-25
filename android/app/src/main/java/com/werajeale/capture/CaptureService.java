@@ -55,6 +55,7 @@ public final class CaptureService extends Service {
     public static final String EXTRA_UID = "uid";
     public static final String EXTRA_LABEL = "label";
     public static final String EXTRA_AUTOSTOP = "autoStopSec";
+    public static final String EXTRA_BACKUP = "micBackup";
 
     public static final int MODE_APP = 0;
     public static final int MODE_ALL = 1;
@@ -72,6 +73,7 @@ public final class CaptureService extends Service {
     public interface Listener {
         void onLevel(double seconds, int peakNow, boolean heard);
         void onUsages(String playingNow);
+        void onSources(boolean internalOk, boolean micOk, boolean micOn);
         void onDone(Result result);
     }
 
@@ -91,6 +93,7 @@ public final class CaptureService extends Service {
     private volatile boolean recording;
     private MediaProjection projection;
     private AudioRecord record;
+    private AudioRecord backup; // microphone copy, kept only if the internal sound stays silent
     private AudioManager audioManager;
     private final Set<Integer> usagesSeen = new TreeSet<>();
     private AudioManager.AudioPlaybackCallback playbackCallback;
@@ -111,6 +114,7 @@ public final class CaptureService extends Service {
         try {
             goForeground(mode, label);
             record = buildRecord(intent, mode);
+            if (mode != MODE_MIC && intent.getBooleanExtra(EXTRA_BACKUP, true)) backup = buildMic();
         } catch (Exception e) {
             finish(new Result(false, "Could not start: " + e.getMessage(), null));
             return START_NOT_STICKY;
@@ -180,6 +184,22 @@ public final class CaptureService extends Service {
         return r;
     }
 
+    /** Microphone recorder for the backup copy; null if the phone refuses a second recorder. */
+    private AudioRecord buildMic() {
+        try {
+            AudioFormat fmt = new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_IN_MONO).build();
+            int min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            AudioManager am = getSystemService(AudioManager.class);
+            boolean unprocessed = "true".equals(am.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED));
+            AudioRecord r = new AudioRecord.Builder().setAudioFormat(fmt).setBufferSizeInBytes(Math.max(min * 4, RATE))
+                    .setAudioSource(unprocessed ? MediaRecorder.AudioSource.UNPROCESSED : MediaRecorder.AudioSource.VOICE_RECOGNITION).build();
+            if (r.getState() != AudioRecord.STATE_INITIALIZED) { r.release(); return null; }
+            return r;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     /** Which kinds of sound are playing on the phone - tells us if Claude uses a kind Android won't let us record. */
     private void watchPlayback() {
         audioManager = getSystemService(AudioManager.class);
@@ -220,61 +240,103 @@ public final class CaptureService extends Service {
 
     private void loop(int autoStopSec) {
         File tmp = new File(getCacheDir(), "capture.wav");
-        long frames = 0;
-        int peakAll = 0;
+        File tmpMic = new File(getCacheDir(), "capture-mic.wav");
+        long frames = 0, micFrames = 0;
+        int peakAll = 0, micPeakAll = 0;
         boolean heard = false;
         long quiet = 0;
+        FileOutputStream micOut = null;
         try (FileOutputStream out = new FileOutputStream(tmp)) {
             out.write(wavHeader(0));
             short[] buf = new short[RATE / 10];
+            short[] mbuf = new short[RATE / 10];
             byte[] bytes = new byte[buf.length * 2];
             record.startRecording();
+            if (backup != null) {
+                try {
+                    backup.startRecording();
+                    micOut = new FileOutputStream(tmpMic);
+                    micOut.write(wavHeader(0));
+                } catch (Exception e) {
+                    backup.release();
+                    backup = null;
+                }
+            }
             while (recording) {
                 int n = record.read(buf, 0, buf.length, AudioRecord.READ_BLOCKING);
                 if (n < 0) throw new IOException("read error " + n);
-                if (n == 0) continue;
-                int peak = 0;
-                for (int i = 0; i < n; i++) {
-                    int s = buf[i];
-                    int a = s < 0 ? -s : s;
-                    if (a > peak) peak = a;
-                    bytes[2 * i] = (byte) s;
-                    bytes[2 * i + 1] = (byte) (s >> 8);
-                }
-                out.write(bytes, 0, n * 2);
+                int peak = writeBlock(out, buf, n, bytes);
                 frames += n;
+                int mpeak = 0;
+                if (backup != null) {
+                    int m = backup.read(mbuf, 0, mbuf.length, AudioRecord.READ_NON_BLOCKING);
+                    if (m > 0) { mpeak = writeBlock(micOut, mbuf, m, bytes); micFrames += m; }
+                }
+                if (n == 0) continue;
                 if (peak > peakAll) peakAll = peak;
-                if (peak >= HEARD_PEAK) heard = true;
-                quiet = peak < QUIET_PEAK ? quiet + n : 0;
+                if (mpeak > micPeakAll) micPeakAll = mpeak;
+                // Decide "heard" from the internal sound; if that stays silent, from the microphone.
+                int best = peakAll >= SILENT_FILE_PEAK ? peak : Math.max(peak, mpeak);
+                if (best >= HEARD_PEAK) heard = true;
+                quiet = best < QUIET_PEAK ? quiet + n : 0;
                 final double secs = frames / (double) RATE;
-                final int p = peak;
+                final int p = best;
                 final boolean h = heard;
-                Listener l = listener;
-                if (l != null) main.post(() -> { Listener l2 = listener; if (l2 != null) l2.onLevel(secs, p, h); });
+                final boolean internalOk = peakAll >= SILENT_FILE_PEAK;
+                final boolean micOk = micPeakAll >= HEARD_PEAK;
+                if (listener != null) main.post(() -> { Listener l2 = listener; if (l2 != null) { l2.onLevel(secs, p, h); l2.onSources(internalOk, micOk, backup != null); } });
                 if (autoStopSec > 0 && heard && quiet >= (long) autoStopSec * RATE) break;
                 if (frames >= (long) MAX_SECONDS * RATE) break;
             }
         } catch (Exception e) {
+            closeQuietly(micOut);
             cleanup();
             tmp.delete();
+            tmpMic.delete();
             finish(new Result(false, "Recording failed: " + e.getMessage(), null));
             return;
         }
+        closeQuietly(micOut);
         cleanup();
         try {
             patchWav(tmp, frames);
-            if (peakAll < SILENT_FILE_PEAK) {
-                tmp.delete();
-                finish(new Result(false, silentReason(), null));
+            if (peakAll >= SILENT_FILE_PEAK) {
+                tmpMic.delete();
+                Uri uri = publish(tmp, "");
+                finish(new Result(true, "Saved " + secsText(frames) + " of Claude's sound, recorded directly (volume doesn't matter)." + (heard ? "" : " It was very quiet - check it."), uri));
                 return;
             }
-            Uri uri = publish(tmp);
-            String secs = String.format(Locale.US, "%.1f", frames / (double) RATE);
-            finish(new Result(true, "Saved " + secs + " s to Music/Weraje Ale." + (heard ? "" : " It was very quiet - check it before using it."), uri));
+            tmp.delete();
+            if (micFrames > 0 && micPeakAll >= SILENT_FILE_PEAK) {
+                patchWav(tmpMic, micFrames);
+                Uri uri = publish(tmpMic, "-mic");
+                finish(new Result(true, "Claude's sound couldn't be recorded directly, so the MICROPHONE copy was saved (" + secsText(micFrames)
+                        + "). For a cleaner copy: medium volume, quiet room, or use Claude's read aloud.", uri));
+                return;
+            }
+            tmpMic.delete();
+            finish(new Result(false, silentReason(), null));
         } catch (Exception e) {
             finish(new Result(false, "Could not save: " + e.getMessage(), null));
         }
     }
+
+    private static int writeBlock(FileOutputStream out, short[] buf, int n, byte[] bytes) throws IOException {
+        int peak = 0;
+        for (int i = 0; i < n; i++) {
+            int s = buf[i];
+            int a = s < 0 ? -s : s;
+            if (a > peak) peak = a;
+            bytes[2 * i] = (byte) s;
+            bytes[2 * i + 1] = (byte) (s >> 8);
+        }
+        if (n > 0) out.write(bytes, 0, n * 2);
+        return peak;
+    }
+
+    private static void closeQuietly(FileOutputStream f) { if (f != null) try { f.close(); } catch (IOException ignored) { } }
+
+    private static String secsText(long frames) { return String.format(Locale.US, "%.1f s", frames / (double) RATE); }
 
     private String silentReason() {
         boolean blockedKind;
@@ -296,6 +358,11 @@ public final class CaptureService extends Service {
             try { record.stop(); } catch (Exception ignored) { }
             record.release();
             record = null;
+        }
+        if (backup != null) {
+            try { backup.stop(); } catch (Exception ignored) { }
+            backup.release();
+            backup = null;
         }
         if (projection != null) { projection.stop(); projection = null; }
         if (audioManager != null && playbackCallback != null) {
@@ -323,8 +390,8 @@ public final class CaptureService extends Service {
         super.onDestroy();
     }
 
-    private Uri publish(File source) throws IOException {
-        String name = "weraje-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date()) + ".wav";
+    private Uri publish(File source, String suffix) throws IOException {
+        String name = "weraje-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date()) + suffix + ".wav";
         ContentResolver resolver = getContentResolver();
         ContentValues v = new ContentValues();
         v.put(MediaStore.Audio.Media.DISPLAY_NAME, name);
