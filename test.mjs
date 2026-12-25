@@ -770,7 +770,7 @@ function nameWord(sec, i, sr = 24000) {
   return a;
 }
 /** Builds "marker name marker name ..." with options. Returns { sig, spans } (spans = the names). */
-function markerReading(N, { sr = 24000, skipMarker = -1, glued = -1, lead = null, numbers = false, gap = 0.7 } = {}) {
+function markerReading(N, { sr = 24000, skipMarker = -1, glued = -1, lead = null, numbers = false, doubleMarkers = false, gap = 0.7 } = {}) {
   const parts = [];
   const spans = [];
   let t = 0;
@@ -786,6 +786,15 @@ function markerReading(N, { sr = 24000, skipMarker = -1, glued = -1, lead = null
   for (let i = 0; i < N; i++) {
     const nm = nameWord(0.5 + ((i * 53) % 40) / 100, i, sr);
     const mk = numbers ? tone(0.22 + ((i * 29) % 20) / 100, 600 + ((i * 131) % 700), 0.25, sr) : markerWord(sr);
+    if (doubleMarkers) {
+      push(nm, true);
+      pause(gap);
+      push(mk, false);
+      pause(0.12);
+      push(mk, false);
+      pause(gap);
+      continue;
+    }
     if (i !== skipMarker) {
       push(mk, false);
       if (i === glued) pause(0.03);
@@ -820,6 +829,16 @@ test("markers: clean 'Next' alternation -> n names, markers removed", () => {
   assertMatches(res, spans, sr);
   assert.equal(res.dropped.filter((d) => d.why === "marker").length, 12);
   for (const p of res.pieces) assert.ok(p.confidence >= EXACT_N_DOUBT, `${p.confidence} ${p.reasons}`);
+});
+
+test("markers: repeated Next runs split into n names", () => {
+  const sr = 24000;
+  const { sig, spans } = markerReading(6, { sr, doubleMarkers: true });
+  const res = splitWithMarkers(sig, sr, 6, { mode: "next2" });
+  assert.equal(res.method, "marker");
+  assert.equal(res.pieces.length, 6);
+  assert.ok(res.markers > 0, "repeated markers are removed as marker runs");
+  assertMatches(res, spans, sr);
 });
 
 test("markers: marker glued to the name is cut off", () => {
@@ -880,12 +899,17 @@ test("AI batch: prompt marker modes and stored marker choice", async () => {
   const num = buildPrompt(items, { marker: "number" });
   assert.deepEqual(num.split("\n").slice(-4), ["1", "ሃፍቶም", "2", "ዳኛቸው"]);
   assert.match(num, /number in English/);
+  const next2 = buildPrompt(items, { marker: "next2", pauseSec: 3 });
+  assert.deepEqual(next2.split("\n").slice(-4), ["ሃፍቶም", "Next. Next.", "ዳኛቸው", "Next. Next."], "Next. Next. after every item");
+  assert.match(next2, /3 seconds/);
   assert.doesNotMatch(num, /no numbers/);
   assert.deepEqual(buildPrompt(items).split("\n").slice(-2), ["ሃፍቶም", "ዳኛቸው"], "pause mode stays names only");
   const root = tmpRoot();
   const store = new Store(root, buildItems(NAMES_CSV, AMOUNTS_CSV));
   await store.createSpeaker("S");
   assert.equal((await store.createBatch("S", { kind: "name", codes: ["n10"], marker: "next" })).marker, "next");
+  assert.equal((await store.createBatch("S", { kind: "name", codes: ["n10"], marker: "next2", pauseSec: 3 })).marker, "next2");
+  assert.equal((await store.createBatch("S", { kind: "name", codes: ["n10"], pauseSec: 3 })).pauseSec, 3);
   assert.equal((await store.createBatch("S", { kind: "name", codes: ["n16"], marker: "nope" })).marker, "pause");
   fs.rmSync(root, { recursive: true, force: true });
 });

@@ -132,22 +132,23 @@ in one go, you record that once, and the app cuts out and saves each name by its
    with a real person's voice. The usual consent box appears for a new speaker. Make sure you are allowed
    to use that AI's voice output in the app.
 2. Open the **AI batch** tab, pick **Names** (or Amounts) on the left, and set:
-   - **Names per batch** - 15 by default, 10-21.
+   - **Items per batch** - 15 by default, 10-21. Use **Use 3-item test batch** first to verify Claude's pronunciation and the splitter.
    - **Write the names as** - Ge'ez only (best for most AI voices), Ge'ez with a Latin hint in brackets,
      or Latin letters only. Try Ge'ez first; switch if the AI mispronounces a lot.
-   - **Pause between names** - about 1 s (default), 1.5 s or 2 s.
-   - **Between the names the AI says** - **"Next" before every name** (default, most reliable), **a number
+   - **Pause between names** - about 1 s (default), 1.5 s, 2 s, or 3 s. For your workflow, choose **about 3 seconds**.
+   - **Between the names the AI says** - **"Next" before every name** (default, most reliable), **"Next. Next." after every item** (recommended for your workflow), **a number
      before every name** (1, 2, 3 ...), or **nothing - pauses only**. With "Next" the prompt lists it
      exactly so: `Next / name / Next / name ...` - "Next" comes *before* every name, also the first, so
-     every name has a marker right in front of it and any talk before the list stays outside. With numbers
-     the prompt lists `1 / name / 2 / name ...` and asks for the numbers in English.
+     every name has a marker right in front of it and any talk before the list stays outside. The
+     **Next. Next.** mode puts two spoken Next markers after every item, including the last item. With
+     numbers the prompt lists `1 / name / 2 / name ...` and asks for the numbers in English.
    - **AI voice label** (optional), e.g. "ChatGPT voice". It is saved with every take.
 3. Press **Make batch**. It takes the next words in list order without a good take - same rule as Timed
    mode: approved words and words in the retake queue are skipped, and so are words in other open
    batches. When no new words are left, or with **Take the words from the retake queue** ticked, the batch
    is made from the retake queue instead.
-4. Press **Copy prompt** and paste it into the AI app. The prompt asks it to read each name once, slowly,
-   in Amharic, with the marker ("Next" or the number) before each name and a pause after every line, and
+4. Press **Copy prompt** and paste it into the AI app. The prompt asks it to read each item once, slowly,
+   in Amharic, with the chosen marker and a pause after every line, and
    to say nothing else. If it starts chatting or skips "Next", tell it: *"Only the lines, exactly as
    written, including Next."*
 5. **Record** - choose the sound source (the choice is remembered):

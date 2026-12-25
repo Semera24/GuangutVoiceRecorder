@@ -2,11 +2,11 @@
 // split pieces to words, and decide what to save. No DOM, no audio: shared by app.js and tests.
 import { isGood } from "./timed.mjs";
 
-export const BATCH = { min: 10, max: 21, defaultSize: 15, maxCodes: 30 };
+export const BATCH = { min: 10, max: 21, defaultSize: 15, testSize: 3, maxCodes: 30 };
 export const BATCH_ID_RE = /^b\d{1,6}$/;
 export const SCRIPTS = ["geez", "both", "latin"];
 /** How names are separated in the reading: pause only, the word "Next" before each name, or its number. */
-export const MARKERS = ["next", "pause", "number"];
+export const MARKERS = ["next", "next2", "pause", "number"];
 export const MARKER_WORD = "Next";
 
 export function clampBatchSize(x) {
@@ -28,8 +28,8 @@ export function codesInOpenBatches(batches = [], exceptId = null) {
  * (or retake = true) the batch is taken from the retake queue instead.
  * Returns { codes, from: "new" | "retake" | null }.
  */
-export function pickBatch(codes, status = {}, pending = {}, n = BATCH.defaultSize, { exclude = new Set(), retake = false } = {}) {
-  const size = clampBatchSize(n);
+export function pickBatch(codes, status = {}, pending = {}, n = BATCH.defaultSize, { exclude = new Set(), retake = false, test = false } = {}) {
+  const size = test ? BATCH.testSize : clampBatchSize(n);
   const fresh = [];
   const queued = [];
   for (const c of codes) {
@@ -63,6 +63,7 @@ export function promptLine(item, script = "geez") {
  *   has a marker right in front of it and talk before the list stays outside. The list in the
  *   prompt shows it exactly that way: Next / name / Next / name ...
  * marker "number": the number (in English) before every name: 1 / name / 2 / name ...
+ * marker "next2": "Next. Next." is said AFTER every item, with the repeated run acting as the separator.
  * marker "pause": names only, with pauses.
  */
 export function buildPrompt(items, { script = "geez", pauseSec = 1, kind = "name", marker = "pause" } = {}) {
@@ -74,6 +75,10 @@ export function buildPrompt(items, { script = "geez", pauseSec = 1, kind = "name
     rules.push(`- Before every ${one}, including the first one, say the English word "${MARKER_WORD}". So it goes: ${MARKER_WORD}, ${one}, ${MARKER_WORD}, ${one} ... exactly as the lines below.`);
     rules.push(`- Read every line exactly once, slowly and clearly, in the order given, and stay silent for ${pause} after every line.`);
     rules.push("- Say nothing else: no greeting, no introduction, no numbers, no comments, nothing after the last one.");
+  } else if (marker === "next2") {
+    rules.push(`- After every ${one}, say exactly "Next. Next." as a separator, including after the last one.`);
+    rules.push(`- Read every line exactly once, slowly and clearly, in the order given, and stay silent for ${pause} after each "Next. Next.".`);
+    rules.push("- Say nothing else: no greeting, no introduction, no numbers, no comments, nothing except the items and the two Next markers.");
   } else if (marker === "number") {
     rules.push(`- Before every ${one}, say its number in English ("one", "two", "three" ...), exactly as the lines below.`);
     rules.push(`- Read every line exactly once, slowly and clearly, in the order given, and stay silent for ${pause} after every line.`);
@@ -91,6 +96,7 @@ export function buildPrompt(items, { script = "geez", pauseSec = 1, kind = "name
     if (marker === "next") lines.push(MARKER_WORD);
     if (marker === "number") lines.push(String(i + 1));
     lines.push(promptLine(it, script));
+    if (marker === "next2") lines.push("Next. Next.");
   });
   return [...rules, "", ...lines].join("\n");
 }

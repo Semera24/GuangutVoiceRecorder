@@ -139,8 +139,7 @@ func stopAndExit(_ code: Int32) -> Never {
 }
 
 func makeDescription(_ ids: [AudioObjectID]) -> CATapDescription {
-    let nums = ids.map { NSNumber(value: $0) }
-    let d = recordAll ? CATapDescription(stereoGlobalTapButExcludeProcesses: []) : CATapDescription(stereoMixdownOfProcesses: nums)
+    let d = recordAll ? CATapDescription(stereoGlobalTapButExcludeProcesses: []) : CATapDescription(stereoMixdownOfProcesses: ids)
     d.name = "Weraje recorder tap"
     d.isPrivate = true
     d.muteBehavior = CATapMuteBehavior.unmuted

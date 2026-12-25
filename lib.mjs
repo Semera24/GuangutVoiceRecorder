@@ -409,7 +409,7 @@ export class Store {
       kind,
       codes: codes.slice(),
       script: SCRIPTS.includes(script) ? script : "geez",
-      pauseSec: [1, 1.5, 2].includes(Number(pauseSec)) ? Number(pauseSec) : 1,
+      pauseSec: [1, 1.5, 2, 3].includes(Number(pauseSec)) ? Number(pauseSec) : 1,
       marker: MARKERS.includes(marker) ? marker : "pause",
       voice: cleanLabel(voice),
       state: "open",

@@ -7,6 +7,8 @@ node_modules/
 *.log
 .DS_Store
 mac/build/
+android/.gradle/
+android/**/build/
 *.rar
 *.zip
 *.7z

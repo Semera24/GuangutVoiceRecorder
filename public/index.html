@@ -128,7 +128,8 @@
         <p class="muted">An AI voice (ChatGPT, Gemini ...) reads a short list of names, you record it once, and every name is cut out and saved by itself. <b>1</b> Make a batch &rarr; <b>2</b> copy the prompt into the AI &rarr; <b>3</b> record it reading &rarr; <b>4</b> check and save &rarr; next batch.</p>
         <div id="bPlan" class="plan"></div>
         <div class="form">
-          <label>Names per batch (10-21) &middot; <span class="am">ብዛት</span> <input id="bSize" type="number" min="10" max="21" step="1" value="15"></label>
+          <label>Items per batch (10-21) &middot; <span class="am">ብዛት</span> <input id="bSize" type="number" min="10" max="21" step="1" value="15"></label>
+          <div><button id="bTest" type="button">Use 3-item test batch</button> <span class="muted">Use this once before a full batch.</span></div>
           <label>Write the names as &middot; <span class="am">አጻጻፍ</span>
             <select id="bScript">
               <option value="geez">Ge'ez only (best for most AI voices)</option>
@@ -137,11 +138,12 @@
             </select>
           </label>
           <label>Pause between names &middot; <span class="am">ዕረፍት</span>
-            <select id="bPause"><option value="1">about 1 second</option><option value="1.5">about 1.5 seconds</option><option value="2">about 2 seconds</option></select>
+            <select id="bPause"><option value="1">about 1 second</option><option value="1.5">about 1.5 seconds</option><option value="2">about 2 seconds</option><option value="3">about 3 seconds</option></select>
           </label>
           <label>Between the names the AI says &middot; <span class="am">በስሞች መካከል</span>
             <select id="bMarker">
               <option value="next">"Next" before every name (most reliable)</option>
+              <option value="next2">"Next. Next." after every item</option>
               <option value="number">a number before every name (1, 2, 3 ...)</option>
               <option value="pause">nothing - pauses only</option>
             </select>

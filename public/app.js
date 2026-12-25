@@ -1454,7 +1454,7 @@ const B = {
   playing: -1,
   timer: 0,
 };
-const batchUi = { size: BATCH.defaultSize, script: "geez", pause: 1, voice: "", autoStop: true, marker: "next", source: "pc", appTarget: "claude", ...(ui.batch || {}) };
+const batchUi = { size: BATCH.defaultSize, test: false, script: "geez", pause: 1, voice: "", autoStop: true, marker: "next", source: "pc", appTarget: "claude", ...(ui.batch || {}) };
 const saveBatchUi = () => ((ui.batch = batchUi), saveUi());
 /** JSON for the X-Take-Meta header: non-ASCII (e.g. an Amharic voice label) as \u escapes. */
 const asciiJson = (o) => JSON.stringify(o).replace(/[\u007f-\uffff]/g, (ch) => "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0"));
@@ -1505,6 +1505,12 @@ function wireBatch() {
   $("bMarker").addEventListener("change", () => B.current && renderBatchCurrent());
   $("bMake").addEventListener("click", () => makeBatch());
   $("bNext").addEventListener("click", () => makeBatch());
+  $("bTest").addEventListener("click", () => {
+    batchUi.test = true;
+    saveBatchUi();
+    renderBatchPlan();
+    toast("Next batch will contain 3 items for testing");
+  });
   $("bCopy").addEventListener("click", copyPrompt);
   $("bRec").addEventListener("click", () => (B.rec ? stopBatchRec() : startBatchRec()));
   $("bFile").addEventListener("change", batchFile);
@@ -1605,16 +1611,17 @@ function renderBatchPlan() {
   const codes = list.map((it) => it.code);
   const q = buildTimedQueue(codes, S.status, S.pending);
   const inOpen = codesInOpenBatches(B.batches.filter((b) => b.kind === S.kind), B.current?.id);
-  const next = pickBatch(codes, S.status, S.pending, batchUi.size, { exclude: inOpen, retake: $("bRetake").checked });
+  const next = pickBatch(codes, S.status, S.pending, batchUi.size, { exclude: inOpen, retake: $("bRetake").checked, test: batchUi.test });
   line(`List: <b>${S.kind === "name" ? "Names" : "Amounts"}</b> (${list.length}) &middot; still to record: <b>${q.main.length}</b> &middot; retake queue: <b>${q.retake.length}</b>` + (inOpen.size ? ` &middot; <span class="muted">${inOpen.size} words wait in other open batches</span>` : ""));
   if (next.codes.length) {
     const first = S.byCode.get(next.codes[0]);
     const d = line(`Next batch: <b>${next.codes.length}</b> words${next.from === "retake" ? " from the retake queue" : ""}, starting at <b></b> <span class="muted"></span>`);
     d.querySelector("b:last-of-type").textContent = first.geez;
     d.querySelector(".muted").textContent = `(${first.code})`;
+    const batchSizeLabel = batchUi.test ? BATCH.testSize : batchUi.size;
     const left = q.main.length + q.retake.length;
-    const nb = Math.ceil(left / batchUi.size);
-    line(`<span class="muted">About ${nb} batch${nb === 1 ? "" : "es"} left in this list at ${batchUi.size} words each.</span>`);
+    const nb = Math.ceil(left / batchSizeLabel);
+    line(`<span class="muted">About ${nb} batch${nb === 1 ? "" : "es"} left in this list at ${batchSizeLabel} items each${batchUi.test ? " (test mode)" : ""}.</span>`);
   } else line("Nothing left to put in a batch for this list.");
   btn.disabled = !next.codes.length;
   btn.innerHTML = B.current ? "Make a new batch &middot; አዲስ ዝርዝር" : "Make batch &middot; ዝርዝር አዘጋጅ";
@@ -1627,7 +1634,7 @@ async function makeBatch() {
   const list = S.items[S.kind];
   const codes = list.map((it) => it.code);
   const inOpen = codesInOpenBatches(B.batches.filter((b) => b.kind === S.kind));
-  const next = pickBatch(codes, S.status, S.pending, batchUi.size, { exclude: inOpen, retake: $("bRetake").checked });
+  const next = pickBatch(codes, S.status, S.pending, batchUi.size, { exclude: inOpen, retake: $("bRetake").checked, test: batchUi.test });
   if (!next.codes.length) return toast("Nothing left to put in a batch for this list");
   try {
     const b = await api("POST", `/api/speakers/${enc(S.speaker)}/batches`, {
@@ -1639,6 +1646,8 @@ async function makeBatch() {
       marker: batchUi.marker,
     });
     B.batches.push(b);
+    batchUi.test = false;
+    saveBatchUi();
     openBatch(b);
     $("bCurrent").scrollIntoView({ behavior: "smooth", block: "start" });
     toast(`${b.id}: ${b.codes.length} words - copy the prompt into the AI`);
@@ -1901,7 +1910,9 @@ function batchBlock(block, meterWidth) {
   const want = B.current.codes.length;
   const secs = L.total / B.sr;
   if (Math.floor(secs * 4) !== Math.floor(((L.total - n) / B.sr) * 4)) {
-    $("bRecInfo").textContent = `Recording ${Math.floor(secs / 60)}:${String(Math.floor(secs % 60)).padStart(2, "0")} - pieces heard: ${L.pieces} (expecting ${$("bMarker").value === "pause" ? want : `about ${2 * want}: ${want} names + markers`}, plus any AI talk)` + (!L.heard && secs > 20 ? " - nothing heard yet: is the AI playing, is the volume up?" : "");
+    const marker = $("bMarker").value;
+    const expected = marker === "pause" ? want : marker === "next2" ? `about ${3 * want}: ${want} items + repeated markers` : `about ${2 * want}: ${want} items + markers`;
+    $("bRecInfo").textContent = `Recording ${Math.floor(secs / 60)}:${String(Math.floor(secs % 60)).padStart(2, "0")} - pieces heard: ${L.pieces} (expecting ${expected}, plus any AI talk)` + (!L.heard && secs > 20 ? " - nothing heard yet: is the AI playing, is the volume up?" : "");
   }
   if ($("bAutoStop").checked && L.pieces >= want && L.quiet > B.sr * 4) return stopBatchRec();
   if (secs > 8 * 60) return stopBatchRec();
@@ -1994,8 +2005,8 @@ function runBatchSplit() {
   const noise = res.dropped.filter((d) => d.why === "noise").length;
   const markersOut = res.dropped.filter((d) => d.why === "marker").length;
   const fillers = res.dropped.filter((d) => d.why === "filler").length;
-  const markerName = marker === "number" ? "number" : '"Next"';
-  if (res.method === "marker") parts.push(`Found ${res.markers} spoken ${marker === "number" ? "numbers" : '"Next" markers'} and removed them${res.notes.includes("missing_marker") ? " (at least one was missing)" : ""}.`);
+  const markerName = marker === "number" ? "number" : marker === "next2" ? '"Next. Next."' : '"Next"';
+  if (res.method === "marker") parts.push(`Found ${res.markers} spoken ${marker === "number" ? "numbers" : marker === "next2" ? '"Next" marker sounds' : '"Next" markers'} and removed them${res.notes.includes("missing_marker") ? " (at least one was missing)" : ""}.`);
   if (fillers) parts.push(`Removed ${fillers} extra sound${fillers > 1 ? "s" : ""} (filler words, repeats).`);
   if (before) parts.push(`Left out ${before} piece${before > 1 ? "s" : ""} of AI talk at the start.`);
   if (after) parts.push(`Left out ${after} piece${after > 1 ? "s" : ""} of AI talk at the end.`);
@@ -2012,7 +2023,7 @@ function runBatchSplit() {
   if (ambiguous) warns.push("There is one word-sized piece too many at the start or the end (like \"Okay\" or \"Done\"), so the words may be off by one. Listen to the first and last rows. If they are right, press \"Tick confident rows\". If the first word is missing, press \u25bc on row 1.");
   if (useMarker && res.notes.includes("marker_not_found")) warns.push(`Could not find the spoken ${markerName} between the names, so the names were found by the pauses only. If the AI did say ${markerName}, check the rows carefully (the ${markerName} may be inside some clips) or record again.`);
   if (uncertain) warns.push(`A ${markerName} was missing or unclear, so the order may have slipped from some row on. Nothing is ticked: press Play all, fix with the arrows, then press "Tick confident rows". "Next" mode is more reliable than numbers.`);
-  const expectPieces = res.method === "marker" ? 2 * n : n;
+  const expectPieces = res.method === "marker" ? (marker === "next2" ? 3 * n : 2 * n) : n;
   if (res.natural > expectPieces + 6 || res.natural < n - 4) warns.push(`The recording looks very different from what was asked (${res.natural} pieces for ${n} words). Did the AI read the right list, once? Recording again may be faster than fixing.`);
   warn.textContent = warns.join(" ");
   warn.classList.toggle("hidden", !warns.length);
@@ -2089,7 +2100,7 @@ function renderBatchGrid() {
   ex.replaceChildren();
   if (B.markers && B.markers.length) {
     const d = document.createElement("div");
-    d.append(`Removed ${B.markers.length} ${$("bMarker").value === "number" ? "numbers" : '"Next"'}: `);
+    d.append(`Removed ${B.markers.length} ${$("bMarker").value === "number" ? "numbers" : $("bMarker").value === "next2" ? '"Next" marker sounds' : '"Next"'}: `);
     B.markers.forEach((p, k) => {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -2103,7 +2114,7 @@ function renderBatchGrid() {
   if (extras.length) {
     ex.append("Not used: ");
     for (const { p, i } of extras) {
-      const what = { before: "AI talk at the start", after: "AI talk at the end", noise: "noise", marker: $("bMarker").value === "number" ? "number" : '"Next"', filler: "extra sound" }[p.extra] || "extra piece";
+      const what = { before: "AI talk at the start", after: "AI talk at the end", noise: "noise", marker: $("bMarker").value === "number" ? "number" : $("bMarker").value === "next2" ? '"Next" marker sound' : '"Next"', filler: "extra sound" }[p.extra] || "extra piece";
       const btn = document.createElement("button");
       btn.type = "button";
       btn.dataset.p = i;

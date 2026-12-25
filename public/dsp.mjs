@@ -837,6 +837,9 @@ export function dtwDistance(A, B) {
  */
 export function splitWithMarkers(samples, sampleRate, n, { mode = "next", padMs = 150, frameMs = 10 } = {}) {
   n = Math.max(1, Math.floor(n));
+  // next2 uses the same repeated-marker recognition as next; the prompt places the
+  // marker run after each item, which is equivalent to a marker run before the next item.
+  if (mode === "next2") mode = "next";
   const fallback = (why) => {
     const r = splitExactN(samples, sampleRate, n, { padMs, frameMs });
     return { ...r, method: "pauses", markers: 0, notes: [...r.notes, why] };
