@@ -1,0 +1,8 @@
+# Name data, recordings and exports stay local: copy them by hand.
+data/
+recordings/
+export/
+node_modules/
+.secrets/
+*.log
+.DS_Store

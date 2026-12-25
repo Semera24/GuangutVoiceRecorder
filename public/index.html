@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Weraje Ale - Name Recorder</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand">Weraje Ale <span>Name Recorder</span></div>
+  <div class="speaker">
+    <label for="speakerSel">Speaker</label>
+    <select id="speakerSel"></select>
+    <button id="newSpeakerBtn" type="button">+ New speaker</button>
+  </div>
+  <div class="progress">
+    <div class="bar"><div id="progFill"></div></div>
+    <div id="progText">-</div>
+  </div>
+  <nav>
+    <button data-view="record" class="tab active" type="button">Record</button>
+    <button data-view="timed" class="tab" type="button">Timed <span class="am">ራስ-ሰር</span></button>
+    <button data-view="batch" class="tab" type="button">AI batch <span class="am">በAI</span></button>
+    <button data-view="review" class="tab" type="button">Review</button>
+    <button data-view="export" class="tab" type="button">Export</button>
+  </nav>
+</header>
+
+<div class="layout">
+  <aside>
+    <div class="kinds">
+      <button id="kindName" class="kind active" type="button">Names <small id="cntName"></small></button>
+      <button id="kindAmount" class="kind" type="button">Amounts <small id="cntAmount"></small></button>
+    </div>
+    <div class="filters">
+      <select id="filterSel" aria-label="Filter">
+        <option value="all">All</option>
+        <option value="todo" selected>Not recorded</option>
+        <option value="retake">Needs retake</option>
+        <option value="approved">Approved</option>
+        <option value="pending">Retake queue (timed)</option>
+      </select>
+      <input id="search" type="search" placeholder="Search Ge'ez, Latin or code" autocomplete="off">
+    </div>
+    <div id="listInfo" class="muted"></div>
+    <div id="list" class="list" tabindex="-1"></div>
+  </aside>
+
+  <main>
+    <!-- RECORD -->
+    <section id="view-record" class="view">
+      <div id="noSpeaker" class="notice hidden">Create or pick a speaker to start (top left).</div>
+      <div class="card" id="recCard">
+        <div class="meta"><span id="wCode" class="code"></span><span id="wStatus" class="badge"></span><span id="wPos" class="muted"></span></div>
+        <div id="wGeez" class="geez">-</div>
+        <div id="wLatin" class="latin"></div>
+        <div class="recrow">
+          <button id="recBtn" class="rec" type="button" title="Space"><span class="dot"></span><span id="recLabel">Record</span></button>
+          <div class="meterwrap">
+            <div class="meter"><div id="meterFill"></div><div class="meter-mark"></div></div>
+            <div id="micInfo" class="muted">Microphone not started - press Record or Space.</div>
+          </div>
+        </div>
+        <canvas id="wave" width="900" height="110"></canvas>
+        <div id="takeInfo" class="takeinfo muted"></div>
+        <ul id="warnList" class="warns"></ul>
+        <div class="actions">
+          <button id="prevBtn" type="button">&larr; Prev</button>
+          <button id="retakeBtn" type="button">Retake (R)</button>
+          <button id="playMineBtn" type="button">Play mine (P)</button>
+          <button id="playMeronBtn" type="button">Meron (M)</button>
+          <button id="acceptBtn" class="primary" type="button">Accept &amp; next (Enter)</button>
+          <button id="nextBtn" type="button">Next &rarr;</button>
+        </div>
+        <div class="opts">
+          <label><input type="checkbox" id="optAutoplay" checked> Play my take after recording</label>
+          <label><input type="checkbox" id="optAutostop" checked> Stop automatically after I finish the word</label>
+          <label><input type="checkbox" id="optAutoNext"> Start recording the next word automatically</label>
+        </div>
+        <div class="keys muted">Space start/stop &middot; Enter accept &amp; next &middot; R retake &middot; P play mine &middot; M play Meron &middot; &larr;/&rarr; prev/next</div>
+      </div>
+    </section>
+
+
+    <!-- TIMED -->
+    <section id="view-timed" class="view hidden">
+      <div class="card">
+        <h2>Timed mode <span class="am">ራስ-ሰር ቀረጻ</span></h2>
+        <p class="muted">Hands-free: each word is shown for a few seconds - just read it out loud. Every word is cut, cleaned and saved by itself, then the next one appears. No keys needed.</p>
+        <div id="tPlan" class="plan"></div>
+        <div class="form">
+          <label>Seconds per word <input id="tSec" type="number" min="1.5" max="6" step="0.5" value="2.5"></label>
+          <label>Countdown before start (seconds) <input id="tLead" type="number" min="0" max="5" step="1" value="3"></label>
+          <label>Word size <span class="rangerow"><input id="tFont" type="range" min="60" max="220" step="10" value="150"><span id="tFontVal" class="muted"></span></span></label>
+          <div class="checks">
+            <label class="check"><input id="tBeep" type="checkbox" checked> Soft beep at each new word</label>
+            <label class="check"><input id="tAdaptive" type="checkbox" checked> Adjust the speed to me automatically</label>
+          </div>
+        </div>
+        <div class="startrow"><button id="tStart" class="primary big" type="button">Start timed session &middot; ጀምር</button></div>
+        <div class="keys muted">While running: Space pause / continue &middot; &larr; go back one word &middot; R redo this word &middot; B bad, retake later &middot; Esc stop</div>
+        <div id="tSummary" class="summary hidden"></div>
+      </div>
+
+      <div class="card">
+        <h2>Import a long recording <span class="am">ረጅም ቀረጻ አስገባ</span></h2>
+        <p class="muted">Optional. Use this if you read the list in order into one file (for example on a phone), with a short pause between words. The file is read in this browser and stays on this computer. Works best for recordings under 30 minutes.</p>
+        <div class="form">
+          <label>Recording file (WAV, WebM, MP3, M4A) <input id="imFile" type="file" accept="audio/*,.wav,.webm,.mp3,.m4a,.ogg"></label>
+          <label>First word in the recording (code or word) <input id="imStart" placeholder="empty = first word still to record"></label>
+          <label>Pause between words, at least (seconds) <input id="imGap" type="number" min="0.2" max="2" step="0.1" value="0.4"></label>
+          <div><button id="imSplit" class="primary" type="button">Split into words</button></div>
+        </div>
+        <div id="imInfo" class="muted"></div>
+        <div id="imReview" class="hidden">
+          <p class="muted">Play a few pieces and check each matches its word. If the words slip by one (a word was skipped, or a cough became a piece), use <b>-1 / +1</b> on the first wrong row - it moves that row and every row below it.</p>
+          <div class="reviewbar"><button id="imSave" class="primary" type="button">Save ticked pieces</button><span id="imCount" class="muted"></span></div>
+          <div class="tablewrap"><table class="revtable imtable"><thead><tr><th>Save</th><th>#</th><th></th><th>Word</th><th>Code</th><th>Length</th><th>Notes</th><th>Shift</th></tr></thead><tbody id="imBody"></tbody></table></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- AI BATCH -->
+    <section id="view-batch" class="view hidden">
+      <div class="card">
+        <h2>AI batch <span class="am">በAI ድምፅ ቀረጻ</span></h2>
+        <p class="muted">An AI voice (ChatGPT, Gemini ...) reads a short list of names, you record it once, and every name is cut out and saved by itself. <b>1</b> Make a batch &rarr; <b>2</b> copy the prompt into the AI &rarr; <b>3</b> record it reading &rarr; <b>4</b> check and save &rarr; next batch.</p>
+        <div id="bPlan" class="plan"></div>
+        <div class="form">
+          <label>Names per batch (10-21) &middot; <span class="am">ብዛት</span> <input id="bSize" type="number" min="10" max="21" step="1" value="15"></label>
+          <label>Write the names as &middot; <span class="am">አጻጻፍ</span>
+            <select id="bScript">
+              <option value="geez">Ge'ez only (best for most AI voices)</option>
+              <option value="both">Ge'ez + Latin hint in brackets</option>
+              <option value="latin">Latin letters only</option>
+            </select>
+          </label>
+          <label>Pause between names &middot; <span class="am">ዕረፍት</span>
+            <select id="bPause"><option value="1">about 1 second</option><option value="1.5">about 1.5 seconds</option><option value="2">about 2 seconds</option></select>
+          </label>
+          <label>Between the names the AI says &middot; <span class="am">በስሞች መካከል</span>
+            <select id="bMarker">
+              <option value="next">"Next" before every name (most reliable)</option>
+              <option value="number">a number before every name (1, 2, 3 ...)</option>
+              <option value="pause">nothing - pauses only</option>
+            </select>
+          </label>
+          <label>AI voice label (optional) &middot; <span class="am">የድምፅ ስም</span> <input id="bVoice" maxlength="60" placeholder="e.g. ChatGPT voice"></label>
+          <label class="check"><input id="bRetake" type="checkbox"> Take the words from the retake queue</label>
+        </div>
+        <div class="startrow"><button id="bMake" class="primary big" type="button">Make batch &middot; ዝርዝር አዘጋጅ</button></div>
+      </div>
+
+      <div id="bCurrent" class="card hidden">
+        <div class="meta"><span id="bId" class="code"></span><span id="bState" class="badge"></span><span id="bMeta" class="muted"></span></div>
+        <h3>1. Copy this into the AI &middot; <span class="am">ይቅዱ</span></h3>
+        <textarea id="bPrompt" class="prompt" readonly rows="12" spellcheck="false"></textarea>
+        <div class="actions left"><button id="bCopy" class="primary" type="button">Copy prompt &middot; ቅዳ</button><span id="bCopied" class="muted"></span></div>
+        <h3>2. Record the AI reading it &middot; <span class="am">ቅረጽ</span></h3>
+        <div class="sources">
+          <label class="check"><input type="radio" name="bSource" value="pc" id="bSrcPc"> <b>PC sound</b> - the AI plays on this computer (another tab or app) &middot; <span class="am">የኮምፒውተር ድምፅ</span></label>
+          <label class="check"><input type="radio" name="bSource" value="mic" id="bSrcMic"> <b>Microphone</b> - the AI plays on a phone or speaker next to the PC &middot; <span class="am">ማይክሮፎን</span></label>
+        </div>
+        <div id="bPcHelp" class="plan small">
+          <b>PC sound, step by step:</b>
+          <ol>
+            <li>Open the AI (ChatGPT, Gemini ...) in <b>another tab</b> of this browser, or in its app, and paste the prompt - don't let it read yet.</li>
+            <li>Press <b>Start</b> below. The browser asks what to share: pick the <b>tab</b> with the AI (or <b>Entire screen</b> if the AI is an app) and switch on <b>"Also share tab audio"</b> / <b>"Share system audio"</b>. Then press <b>Share</b>. Only the sound is used; the picture is thrown away at once.</li>
+            <li>Go to the AI and let it read. Come back when it is done - recording stops by itself 4 s after the last name, or press Stop.</li>
+          </ol>
+          <span class="muted">No microphone is used, so room noise and your voice are not recorded. If there is no sound, start again and make sure the audio switch is on.</span>
+        </div>
+        <p id="bMicHelp" class="muted">Put the phone or speaker 30-50 cm from this computer's microphone, at medium volume, in a quiet room. Press <b>Start</b> here first, then let the AI read. Recording stops by itself a few seconds after the last name.</p>
+        <div class="recrow">
+          <button id="bRec" class="rec wide" type="button"><span class="dot"></span><span id="bRecLabel">Start &middot; ጀምር</span></button>
+          <div class="meterwrap">
+            <div class="meter"><div id="bMeter" class="meterfill"></div><div class="meter-mark"></div></div>
+            <div id="bRecInfo" class="muted">Not recording.</div>
+          </div>
+        </div>
+        <label class="check"><input id="bAutoStop" type="checkbox" checked> Stop by itself 4 seconds after the last name</label>
+        <div class="form one">
+          <label>... or use a file of the AI reading it (WAV, WebM, MP3, M4A) &middot; <span class="am">ፋይል</span> <input id="bFile" type="file" accept="audio/*,.wav,.webm,.mp3,.m4a,.ogg"></label>
+        </div>
+      </div>
+
+      <div id="bReview" class="card hidden">
+        <h3>3. Check and save &middot; <span class="am">አረጋግጥና አስቀምጥ</span></h3>
+        <div id="bSplitInfo" class="plan"></div>
+        <div id="bWarn" class="notice hidden"></div>
+        <p class="muted">Press <b>Play all</b> and follow the words. Ticked rows are saved; unticked and <b>Bad</b> rows go to the retake queue. If the words slip by one from some row on, use <b>&#9660;</b> on that row when the AI skipped its word, or <b>&#9650;</b> when its piece is junk (cough, extra word).</p>
+        <div class="reviewbar wrap">
+          <button id="bSave" class="primary" type="button">Save ticked &middot; አስቀምጥ</button>
+          <button id="bPlayAll" type="button">Play all &middot; ሁሉንም አጫውት</button>
+          <button id="bTickConf" type="button">Tick confident rows</button>
+          <label class="check"><input id="bUseMarker" type="checkbox" checked> Use the spoken marker ("Next" / numbers) to find the names</label>
+          <label class="check"><input id="bDropChatter" type="checkbox" checked> AI may talk before / after the names (leave it out)</label>
+          <button id="bResplit" type="button">Split again</button>
+          <span id="bCount" class="muted"></span>
+        </div>
+        <div class="tablewrap"><table class="revtable btable"><thead><tr><th>Save</th><th>#</th><th>Word</th><th></th><th>Piece</th><th>Sure?</th><th>Notes</th><th>Move piece</th><th></th></tr></thead><tbody id="bBody"></tbody></table></div>
+        <div id="bExtras" class="extras"></div>
+        <div id="bDone" class="summary hidden"></div>
+        <div class="startrow"><button id="bNext" class="primary big hidden" type="button">Next batch &rarr; &middot; ቀጣይ</button></div>
+      </div>
+
+      <div class="card">
+        <h3>Batch history &middot; <span class="am">ታሪክ</span></h3>
+        <div class="tablewrap"><table class="revtable"><thead><tr><th>Batch</th><th>Made</th><th>List</th><th>Good takes</th><th>State</th><th>Voice</th><th></th></tr></thead><tbody id="bHist"></tbody></table></div>
+        <div id="bHistEmpty" class="muted">No batches yet for this speaker.</div>
+      </div>
+    </section>
+
+    <!-- REVIEW -->
+    <section id="view-review" class="view hidden">
+      <div class="card">
+        <div class="reviewbar">
+          <select id="revFilter" aria-label="Review filter">
+            <option value="unreviewed">Not reviewed yet</option>
+            <option value="warn">With warnings</option>
+            <option value="retake">Needs retake</option>
+            <option value="all">All recorded</option>
+          </select>
+          <button id="revNextBtn" class="primary" type="button">Play next unreviewed</button>
+          <span id="revCount" class="muted"></span>
+        </div>
+        <div id="revCurrent" class="revcurrent hidden">
+          <div class="meta"><span id="rCode" class="code"></span><span id="rStatus" class="badge"></span></div>
+          <div id="rGeez" class="geez small"></div>
+          <div id="rLatin" class="latin"></div>
+          <div class="actions">
+            <button id="rReplay" type="button">Replay (Space)</button>
+            <button id="rMeron" type="button">Meron (M)</button>
+            <button id="rOk" class="primary" type="button">Sounds right (A)</button>
+            <button id="rRetake" class="danger" type="button">Needs retake (X)</button>
+            <button id="rSkip" type="button">Skip (N)</button>
+          </div>
+          <div class="keys muted">Second listener: check the word matches the text, is complete and clear.</div>
+        </div>
+      </div>
+      <div class="card">
+        <table class="revtable"><thead><tr><th>Code</th><th>Word</th><th>Status</th><th>Warnings</th><th>Length</th><th></th></tr></thead><tbody id="revBody"></tbody></table>
+      </div>
+    </section>
+
+    <!-- EXPORT -->
+    <section id="view-export" class="view hidden">
+      <div class="card">
+        <h2>Export</h2>
+        <p class="muted">Writes <code>export/&lt;speaker&gt;/&lt;code&gt;.wav</code> (and <code>.mp3</code> if ffmpeg is installed) plus <code>manifest.csv</code>. Your original recordings are never changed. Only items marked approved are exported.</p>
+        <div class="form">
+          <label>Voice effect
+            <select id="exPreset">
+              <option value="none">None (original voice)</option>
+              <option value="deeper">Deeper (-2 semitones)</option>
+              <option value="brighter">Brighter (+2 semitones)</option>
+              <option value="child">Child-like (+5, may sound robotic)</option>
+              <option value="custom">Custom</option>
+            </select>
+          </label>
+          <label>Pitch (semitones) <input id="exPitch" type="number" step="0.5" min="-12" max="12" value="0"></label>
+          <label>Speed <input id="exSpeed" type="number" step="0.05" min="0.5" max="2" value="1"></label>
+          <label class="check"><input id="exKeep" type="checkbox" checked> Keep length when changing pitch (WSOLA)</label>
+          <button id="exBtn" class="primary" type="button">Export now</button>
+        </div>
+        <div id="exInfo" class="muted"></div>
+        <pre id="exResult" class="hidden"></pre>
+      </div>
+    </section>
+  </main>
+</div>
+
+<dialog id="speakerDlg">
+  <form method="dialog" id="speakerForm">
+    <h3>New speaker</h3>
+    <p class="muted">One folder per voice, e.g. "Yonas", "Wife", "Friend Abel". Letters, numbers, space, - and _ only.</p>
+    <input id="speakerName" maxlength="40" required placeholder="Speaker name">
+    <div id="speakerErr" class="err"></div>
+    <menu><button value="cancel" type="button" id="speakerCancel">Cancel</button><button id="speakerOk" class="primary" value="ok">Create</button></menu>
+  </form>
+</dialog>
+
+<dialog id="consentDlg">
+  <form method="dialog" id="consentForm">
+    <h3>Consent for <span id="consentWho"></span></h3>
+    <p>Before recording, the person whose voice this is must agree:</p>
+    <label class="check big"><input type="checkbox" id="consentChk"> <span id="consentText">I agree my recorded voice may be used in the Weraje Ale app, commercially.</span></label>
+    <label>Full name of the speaker <input id="consentName" maxlength="100" required></label>
+    <div id="consentErr" class="err"></div>
+    <menu><button value="cancel" type="button" id="consentCancel">Not now</button><button class="primary" value="ok">I agree</button></menu>
+  </form>
+</dialog>
+
+
+<div id="tOverlay" class="toverlay hidden" aria-live="polite">
+  <div class="ttop">
+    <div id="tTally" class="ttally"></div>
+    <div id="tSecNow" class="tsec"></div>
+    <div id="tPos" class="tpos"></div>
+  </div>
+  <div id="tRound" class="tround"></div>
+  <div class="tstage">
+    <div id="tCount" class="tcount hidden"></div>
+    <div id="tGeez" class="tgeez"></div>
+    <div id="tLatin" class="tlatin"></div>
+  </div>
+  <div class="tbar"><div id="tBarFill"></div></div>
+  <div class="tnext"><span class="muted">Next:</span> <span id="tNext"></span></div>
+  <div class="tmeter"><div id="tMeter"></div></div>
+  <div id="tLast" class="tlast"></div>
+  <div class="tbtns">
+    <button id="tPauseBtn" type="button">Pause (Space) &middot; ቆም</button>
+    <button id="tBackBtn" type="button">&larr; Back one</button>
+    <button id="tRedoBtn" type="button">Redo (R)</button>
+    <button id="tBadBtn" type="button">Bad, retake later (B)</button>
+    <button id="tStopBtn" class="danger" type="button">Stop (Esc) &middot; አቁም</button>
+  </div>
+</div>
+<div id="toast" class="toast hidden"></div>
+<audio id="player" preload="none"></audio>
+<script type="module" src="app.js"></script>
+</body>
+</html>
