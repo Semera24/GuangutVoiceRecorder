@@ -8,6 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Store, loadItems, paths, safeJoin, exportSpeaker, findFfmpeg, httpError, ROOT } from "./lib.mjs";
 import { importData } from "./import.mjs";
+import { appTapInfo, streamAppTap } from "./apptap-server.mjs";
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -22,7 +23,7 @@ const MIME = {
 };
 const MAX_UPLOAD = 8 * 1024 * 1024;
 
-export async function createServer({ root = ROOT } = {}) {
+export async function createServer({ root = ROOT, appTapCmd = null } = {}) {
   const p = paths(root);
   let items = await loadItems(root);
   if (!items) {
@@ -84,7 +85,8 @@ export async function createServer({ root = ROOT } = {}) {
     if (parts[0] === "api") {
       const [, a, speaker, b, code] = parts;
       if (a === "items" && req.method === "GET") return send(res, 200, { names: items.names, amounts: items.amounts });
-      if (a === "info" && req.method === "GET") return send(res, 200, { ffmpeg: !!findFfmpeg(), importedAt: items.importedAt });
+      if (a === "info" && req.method === "GET") return send(res, 200, { ffmpeg: !!findFfmpeg(), importedAt: items.importedAt, appTap: appTapInfo(root) });
+      if (a === "apptap" && speaker === "stream" && req.method === "POST") return streamAppTap(req, res, await readJsonBody(req), { root, cmd: appTapCmd });
       if (a === "speakers" && !speaker) {
         if (req.method === "GET") return send(res, 200, await store.listSpeakers());
         if (req.method === "POST") {

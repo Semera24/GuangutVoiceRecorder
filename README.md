@@ -16,6 +16,24 @@ Copy the `data/` folder from the old computer by hand (USB stick or AirDrop).
 
 For "PC sound", play the AI in a Chrome tab, pick that tab when sharing and turn on "Share tab audio".
 
+### Record the Claude desktop app directly (Mac)
+
+In **AI batch**, pick **Claude app (Mac)**. The server runs a small helper (`mac/apptap.swift`) that taps only
+the Claude app's sound with Core Audio process taps: no microphone, nothing to share, other apps' sounds are left out.
+The menu next to it can also pick Chrome or all Mac sound.
+
+- Needs **macOS 14.2 or newer** and Apple's command line tools (`xcode-select --install`, one time).
+- The first Start builds the helper into `mac/build/apptap` (about a minute). To build it by hand:
+  `xcrun swiftc -O -swift-version 5 -target arm64-apple-macos14.2 -o mac/build/apptap mac/apptap.swift -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker mac/Info.plist`
+  (use `x86_64` instead of `arm64` on an Intel Mac).
+- macOS asks once to let **Terminal** record system audio: allow it. If the meter stays flat while Claude speaks,
+  open System Settings → Privacy & Security → Screen & System Audio Recording, allow Terminal under
+  "System Audio Recording Only", quit and reopen Terminal, and start the recorder again.
+- Claude only shows up after it has made a sound. If the page says "Waiting for the Claude app", press Claude's
+  voice / read-aloud button; recording starts the moment its sound appears.
+- Test without the page: `mac/build/apptap list` shows apps using sound; `mac/build/apptap record --match claude > /tmp/t.raw`
+  records 32-bit float mono (Ctrl+C to stop).
+
 ## Start on Windows
 
 - Double-click **`start.cmd`**, or run `powershell -ExecutionPolicy Bypass -File start.ps1`

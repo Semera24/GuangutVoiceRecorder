@@ -2,6 +2,7 @@
 // localStorage only remembers UI choices (last speaker, options).
 import { processTake, encodeWav, WARNING_TEXT, peakOf, rmsOf, gainToDb, analyzeWindow, splitOnSilence, splitExactN, splitWithMarkers, EXACT_N_DOUBT } from "./dsp.mjs";
 import { TIMED, clampSec, isGood, buildTimedQueue, newPaceState, adaptPace, alignPieces, suspiciousLengths, PENDING_TEXT } from "./timed.mjs";
+import { FrameReader, appTapMessage, APP_TARGETS } from "./apptap.mjs";
 import { BATCH, clampBatchSize, codesInOpenBatches, pickBatch, buildPrompt, batchProgress, poolFromSplit, slidePieces, defaultTicks, planBatchSave } from "./batch.mjs";
 
 const $ = (id) => document.getElementById(id);
@@ -1453,7 +1454,7 @@ const B = {
   playing: -1,
   timer: 0,
 };
-const batchUi = { size: BATCH.defaultSize, script: "geez", pause: 1, voice: "", autoStop: true, marker: "next", source: "pc", ...(ui.batch || {}) };
+const batchUi = { size: BATCH.defaultSize, script: "geez", pause: 1, voice: "", autoStop: true, marker: "next", source: "pc", appTarget: "claude", ...(ui.batch || {}) };
 const saveBatchUi = () => ((ui.batch = batchUi), saveUi());
 /** JSON for the X-Take-Meta header: non-ASCII (e.g. an Amharic voice label) as \u escapes. */
 const asciiJson = (o) => JSON.stringify(o).replace(/[\u007f-\uffff]/g, (ch) => "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0"));
@@ -1467,19 +1468,26 @@ function wireBatch() {
   $("bVoice").value = batchUi.voice;
   $("bAutoStop").checked = batchUi.autoStop;
   $("bMarker").value = batchUi.marker;
-  (batchUi.source === "mic" ? $("bSrcMic") : $("bSrcPc")).checked = true;
+  $("bAppTarget").value = APP_TARGETS.includes(batchUi.appTarget) ? batchUi.appTarget : "claude";
+  ({ mic: $("bSrcMic"), app: $("bSrcApp") }[batchUi.source] || $("bSrcPc")).checked = true;
   const showSource = () => {
-    const pc = $("bSrcPc").checked;
-    $("bPcHelp").classList.toggle("hidden", !pc);
-    $("bMicHelp").classList.toggle("hidden", pc);
+    const src = batchSource();
+    $("bPcHelp").classList.toggle("hidden", src !== "pc");
+    $("bAppHelp").classList.toggle("hidden", src !== "app");
+    $("bMicHelp").classList.toggle("hidden", src !== "mic");
   };
+  B.showSource = showSource;
   showSource();
-  for (const id of ["bSrcPc", "bSrcMic"])
+  for (const id of ["bSrcPc", "bSrcMic", "bSrcApp"])
     $(id).addEventListener("change", () => {
-      batchUi.source = $("bSrcMic").checked ? "mic" : "pc";
+      batchUi.source = batchSource();
       saveBatchUi();
       showSource();
     });
+  $("bAppTarget").addEventListener("change", () => {
+    batchUi.appTarget = $("bAppTarget").value;
+    saveBatchUi();
+  });
   const read = () => {
     batchUi.size = clampBatchSize($("bSize").value);
     batchUi.script = $("bScript").value;
@@ -1704,13 +1712,27 @@ async function copyPrompt() {
 }
 
 // ----- capture: live microphone -----
+/** Which source is picked: "app" only counts when its row is shown (on a Mac). */
+function batchSource() {
+  if ($("bSrcApp").checked && !$("bSrcAppRow").classList.contains("hidden")) return "app";
+  return $("bSrcMic").checked ? "mic" : "pc";
+}
+
 async function startBatchRec() {
+  if (B.appPending) return closeAppSound("Cancelled.");
   if (!B.current) return toast("Make a batch first", true);
   if (!S.consent) return openConsent();
   if (T.active || S.recording) return toast("Another recording is running", true);
-  const source = $("bSrcMic").checked ? "mic" : "pc";
+  const source = batchSource();
   let sr;
-  if (source === "mic") {
+  if (source === "app") {
+    try {
+      sr = await openAppSound();
+    } catch (err) {
+      $("bRecInfo").textContent = err.message;
+      return toast(err.message, true, 12000);
+    }
+  } else if (source === "mic") {
     try {
       sr = (await ensureMic()).sampleRate;
     } catch (err) {
@@ -1734,7 +1756,79 @@ async function startBatchRec() {
   $("bRec").classList.add("on");
   $("bRecLabel").innerHTML = "Stop &middot; አቁም";
   $("bReview").classList.add("hidden");
-  $("bRecInfo").textContent = source === "pc" ? "Recording PC sound - go to the AI and let it read now." : "Recording - let the AI read now.";
+  $("bRecInfo").textContent =
+    source === "app" ? appTapMessage({ event: "ready" }, $("bAppTarget").value) : source === "pc" ? "Recording PC sound - go to the AI and let it read now." : "Recording - let the AI read now.";
+}
+
+/**
+ * "Claude app (Mac)": the server runs a small Mac helper that taps only that app's sound and streams it here.
+ * Resolves with the sample rate once the tap is ready (it may first wait until the app makes sound).
+ */
+function openAppSound() {
+  const target = $("bAppTarget").value;
+  const ctl = new AbortController();
+  B.appCtl = ctl;
+  B.appPending = true;
+  $("bRecLabel").innerHTML = "Cancel &middot; ተው";
+  return new Promise((resolve, reject) => {
+    let ready = false;
+    let failed = null;
+    const reader = new FrameReader({
+      onStatus: (s) => {
+        if (s.event === "ready") {
+          ready = true;
+          B.appPending = false;
+          resolve(s.rate);
+          return;
+        }
+        if (s.event === "error") failed = new Error(appTapMessage(s, target));
+        if (s.event === "ended") return;
+        const msg = appTapMessage(s, target);
+        if (msg && !B.rec) $("bRecInfo").textContent = msg;
+      },
+      onAudio: (f32) => {
+        if (!B.rec || B.source !== "app") return;
+        for (let o = 0; o < f32.length; o += 2048) {
+          const block = f32.subarray(o, Math.min(f32.length, o + 2048));
+          const db = Math.max(-60, gainToDb(peakOf(block)));
+          batchBlock(block, ((db + 60) / 60) * 100 + "%");
+          if (!B.rec) break;
+        }
+      },
+    });
+    fetch("/api/apptap/stream", { method: "POST", body: JSON.stringify({ target }), signal: ctl.signal, headers: { "Content-Type": "application/json" } })
+      .then(async (r) => {
+        if (!r.ok || !r.body) throw new Error("The recorder server refused (HTTP " + r.status + ")");
+        const rd = r.body.getReader();
+        for (;;) {
+          const { done, value } = await rd.read();
+          if (done) break;
+          reader.push(value);
+        }
+        // stream ended
+        if (!ready) throw failed || new Error("The Mac helper stopped before recording started.");
+        if (B.rec && B.source === "app") {
+          if (failed) toast(failed.message, true, 9000);
+          stopBatchRec();
+        }
+      })
+      .catch((err) => {
+        if (ctl.signal.aborted) err = new Error(B.appCancelMsg || "Stopped.");
+        B.appPending = false;
+        if (B.appCtl === ctl) B.appCtl = null;
+        if (!ready) {
+          $("bRecLabel").innerHTML = "Start &middot; ጀምር";
+          reject(err);
+        }
+      });
+  });
+}
+
+function closeAppSound(msg) {
+  B.appCancelMsg = msg || "";
+  const ctl = B.appCtl;
+  B.appCtl = null;
+  if (ctl) ctl.abort();
 }
 
 /**
@@ -1817,6 +1911,7 @@ function stopBatchRec(cancel = false) {
   if (!B.rec) return;
   B.rec = false;
   if (B.source === "pc") closePcSound();
+  if (B.source === "app") closeAppSound();
   $("bRec").classList.remove("on");
   $("bRecLabel").innerHTML = "Start &middot; ጀምር";
   $("bMeter").style.width = "0";
@@ -2186,6 +2281,14 @@ function renderBatchHistory() {
     await loadSpeakers();
     const info = await api("GET", "/api/info");
     if (!info.ffmpeg) $("exInfo").textContent = "ffmpeg not found - export will write WAV only.";
+    if (info.appTap?.mac) {
+      $("bSrcAppRow").classList.remove("hidden");
+      if (batchUi.source === "app") $("bSrcApp").checked = true;
+      B.showSource?.();
+    } else if ($("bSrcApp").checked) {
+      $("bSrcPc").checked = true;
+      B.showSource?.();
+    }
   } catch (err) {
     toast("Cannot reach the recorder server: " + err.message, true, 8000);
   }

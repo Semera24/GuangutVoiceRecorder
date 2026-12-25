@@ -159,6 +159,8 @@
         <div class="actions left"><button id="bCopy" class="primary" type="button">Copy prompt &middot; ቅዳ</button><span id="bCopied" class="muted"></span></div>
         <h3>2. Record the AI reading it &middot; <span class="am">ቅረጽ</span></h3>
         <div class="sources">
+          <label class="check hidden" id="bSrcAppRow"><input type="radio" name="bSource" value="app" id="bSrcApp"> <b>Claude app (Mac)</b> - records the app's own sound directly, nothing to share &middot; <span class="am">የClaude መተግበሪያ ድምፅ</span>
+            <select id="bAppTarget" aria-label="App to record"><option value="claude">Claude desktop app</option><option value="chrome">Chrome</option><option value="all">All Mac sound</option></select></label>
           <label class="check"><input type="radio" name="bSource" value="pc" id="bSrcPc"> <b>PC sound</b> - the AI plays on this computer (another tab or app) &middot; <span class="am">የኮምፒውተር ድምፅ</span></label>
           <label class="check"><input type="radio" name="bSource" value="mic" id="bSrcMic"> <b>Microphone</b> - the AI plays on a phone or speaker next to the PC &middot; <span class="am">ማይክሮፎን</span></label>
         </div>
@@ -170,6 +172,15 @@
             <li>Go to the AI and let it read. Come back when it is done - recording stops by itself 4 s after the last name, or press Stop.</li>
           </ol>
           <span class="muted">No microphone is used, so room noise and your voice are not recorded. If there is no sound, start again and make sure the audio switch is on.</span>
+        </div>
+        <div id="bAppHelp" class="plan small hidden">
+          <b>Claude app, step by step:</b>
+          <ol>
+            <li>Open the <b>Claude desktop app</b>, paste the prompt and send it - don't let it read yet.</li>
+            <li>Press <b>Start</b> below. The first time, the Mac helper is prepared (about a minute) and macOS may ask to let <b>Terminal</b> record system audio: allow it.</li>
+            <li>When this page says it is recording (or waiting for Claude), press Claude's <b>read aloud</b> / voice button. Recording stops by itself 4 s after the last name, or press Stop.</li>
+          </ol>
+          <span class="muted">Only the chosen app's sound is recorded - no microphone, no notifications from other apps. If the meter stays flat while Claude speaks: System Settings &rarr; Privacy &amp; Security &rarr; Screen &amp; System Audio Recording &rarr; allow Terminal (System Audio Recording Only), quit and reopen Terminal, run the recorder again. Needs macOS 14.2 or newer.</span>
         </div>
         <p id="bMicHelp" class="muted">Put the phone or speaker 30-50 cm from this computer's microphone, at medium volume, in a quiet room. Press <b>Start</b> here first, then let the AI read. Recording stops by itself a few seconds after the last name.</p>
         <div class="recrow">

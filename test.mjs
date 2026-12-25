@@ -889,3 +889,97 @@ test("AI batch: prompt marker modes and stored marker choice", async () => {
   assert.equal((await store.createBatch("S", { kind: "name", codes: ["n16"], marker: "nope" })).marker, "pause");
   fs.rmSync(root, { recursive: true, force: true });
 });
+
+// ---------------- Claude app (Mac) sound stream ----------------
+import { encodeFrame, FrameReader, FRAME_AUDIO, FRAME_STATUS, appTapMessage } from "./public/apptap.mjs";
+import { macVersionOk } from "./apptap-server.mjs";
+
+test("app sound: frames survive any chunk split", () => {
+  const f = new Float32Array([0.5, -0.25, 0.125, 1]);
+  const bytes = new Uint8Array([...encodeFrame(FRAME_STATUS, { event: "ready", rate: 48000 }), ...encodeFrame(FRAME_AUDIO, new Uint8Array(f.buffer)), ...encodeFrame(FRAME_STATUS, { event: "ended" })]);
+  for (const step of [1, 3, 7, bytes.length]) {
+    const st = [];
+    const au = [];
+    const r = new FrameReader({ onStatus: (s) => st.push(s.event), onAudio: (a) => au.push(...a) });
+    for (let o = 0; o < bytes.length; o += step) r.push(bytes.subarray(o, o + step));
+    assert.deepEqual(st, ["ready", "ended"], `step ${step}`);
+    assert.deepEqual(au, [0.5, -0.25, 0.125, 1], `step ${step}`);
+  }
+  assert.match(appTapMessage({ event: "waiting" }), /Claude app/);
+  assert.equal(macVersionOk("23.2.0"), true);
+  assert.equal(macVersionOk("23.1.0"), false);
+  assert.equal(macVersionOk("24.0.0"), true);
+});
+
+async function readAppStream(base, target) {
+  const r = await fetch(base + "/api/apptap/stream", { method: "POST", body: JSON.stringify({ target }) });
+  assert.equal(r.status, 200);
+  const st = [];
+  const au = [];
+  const reader = new FrameReader({ onStatus: (s) => st.push(s), onAudio: (a) => au.push(...a) });
+  reader.push(new Uint8Array(await r.arrayBuffer()));
+  return { st, au };
+}
+
+test("app sound: server streams a helper's sound and status, and passes the target", async () => {
+  const root = tmpRoot();
+  fs.mkdirSync(path.join(root, "data"), { recursive: true });
+  fs.cpSync(new URL("./public", import.meta.url), path.join(root, "public"), { recursive: true });
+  fs.writeFileSync(path.join(root, "data", "items.json"), JSON.stringify(buildItems(NAMES_CSV, AMOUNTS_CSV)));
+  // Fake helper: echoes its arguments, says waiting/ready, writes 3 floats split across odd byte chunks.
+  const fake = path.join(root, "fake-helper.mjs");
+  fs.writeFileSync(
+    fake,
+    `const a = process.argv.slice(2);
+if (a.includes("boom")) { process.stderr.write(JSON.stringify({ event: "error", message: "no tap" }) + "\\n"); process.exit(1); }
+process.stderr.write(JSON.stringify({ event: "waiting", args: a }) + "\\n");
+process.stderr.write("not json\\n" + JSON.stringify({ event: "ready", rate: 24000 }) + "\\n");
+const b = Buffer.from(new Float32Array([0.25, -0.5, 0.75]).buffer);
+process.stdout.write(b.subarray(0, 5));
+setTimeout(() => { process.stdout.write(b.subarray(5)); setTimeout(() => process.exit(0), 50); }, 50);
+`,
+  );
+  const server = await createServer({ root, appTapCmd: [process.execPath, fake] });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const { st, au } = await readAppStream(base, "claude");
+    assert.deepEqual(st.map((s) => s.event), ["waiting", "ready", "ended"]);
+    assert.deepEqual(st[0].args, ["record", "--match", "claude"]);
+    assert.equal(st[1].rate, 24000);
+    assert.deepEqual(au, [0.25, -0.5, 0.75]);
+    const all = await readAppStream(base, "all");
+    assert.deepEqual(all.st[0].args, ["record", "--all"]);
+    const bad = await readAppStream(base, "evil; rm -rf");
+    assert.deepEqual(bad.st[0].args, ["record", "--match", "claude"], "unknown target falls back to claude");
+    // cross-site POST is refused
+    const evil = await fetch(base + "/api/apptap/stream", { method: "POST", body: "{}", headers: { Origin: "http://evil.example" } });
+    assert.equal(evil.status, 403);
+    const info = await (await fetch(base + "/api/info")).json();
+    assert.equal(info.appTap.mac, process.platform === "darwin");
+  } finally {
+    server.close();
+  }
+  // A helper that fails: the error reaches the page, then the stream ends.
+  const server2 = await createServer({ root, appTapCmd: [process.execPath, fake, "boom"] });
+  await new Promise((r) => server2.listen(0, "127.0.0.1", r));
+  try {
+    const { st } = await readAppStream(`http://127.0.0.1:${server2.address().port}`, "claude");
+    assert.deepEqual(st.map((s) => s.event), ["error", "ended"]);
+    assert.equal(st[0].message, "no tap");
+  } finally {
+    server2.close();
+  }
+  // Without a helper on Windows/Linux: a clear "Mac only" message.
+  if (process.platform !== "darwin") {
+    const server3 = await createServer({ root });
+    await new Promise((r) => server3.listen(0, "127.0.0.1", r));
+    try {
+      const { st } = await readAppStream(`http://127.0.0.1:${server3.address().port}`, "claude");
+      assert.match(st[0].message, /only on a Mac/);
+    } finally {
+      server3.close();
+    }
+  }
+  fs.rmSync(root, { recursive: true, force: true });
+});

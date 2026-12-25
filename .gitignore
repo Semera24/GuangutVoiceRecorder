@@ -6,3 +6,7 @@ node_modules/
 .secrets/
 *.log
 .DS_Store
+mac/build/
+*.rar
+*.zip
+*.7z
